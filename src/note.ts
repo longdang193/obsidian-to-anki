@@ -43,6 +43,7 @@ abstract class AbstractNote {
     note_type: string
     field_names: string[]
     current_field: string
+    explicit_fields: Set<string>
     ID_REGEXP: RegExp = /(?:<!--)?ID: (\d+)/
     formatter: FormatConverter
     curly_cloze: boolean
@@ -54,6 +55,7 @@ abstract class AbstractNote {
         this.current_field_num = 0
         this.delete = false
 		this.no_note_type = false
+        this.explicit_fields = new Set()
         this.split_text = this.getSplitText()
         this.identifier = this.getIdentifier()
         this.tags = this.getTags()
@@ -83,19 +85,32 @@ abstract class AbstractNote {
         let template = JSON.parse(JSON.stringify(data.template))
 		template["modelName"] = this.note_type
 		if (this.no_note_type) {
-			return {note: template, identifier: NOTE_TYPE_ERROR}
+			return {note: template, identifier: NOTE_TYPE_ERROR, explicit_fields: []}
 		}
         template["fields"] = this.getFields()
 		const file_link_fields = data.file_link_fields
         if (url) {
-            this.formatter.format_note_with_url(template, url, file_link_fields[this.note_type])
+			const file_link_field = file_link_fields[this.note_type]
+			if (file_link_field) {
+				if (template["fields"][file_link_field] === undefined) {
+					template["fields"][file_link_field] = ""
+				}
+				this.explicit_fields.add(file_link_field)
+				this.formatter.format_note_with_url(template, url, file_link_field)
+			}
         }
         if (Object.keys(frozen_fields_dict).length) {
             this.formatter.format_note_with_frozen_fields(template, frozen_fields_dict)
         }
 		if (context) {
 			const context_field = data.context_fields[this.note_type]
-			template["fields"][context_field] += context
+			if (context_field) {
+				if (template["fields"][context_field] === undefined) {
+					template["fields"][context_field] = ""
+				}
+				this.explicit_fields.add(context_field)
+				template["fields"][context_field] += context
+			}
 		}
 		if (data.add_obs_tags) {
 			for (let key in template["fields"]) {
@@ -107,7 +122,7 @@ abstract class AbstractNote {
 		}
         template["tags"].push(...this.tags)
         template["deckName"] = deck
-        return {note: template, identifier: this.identifier}
+        return {note: template, identifier: this.identifier, explicit_fields: [...this.explicit_fields]}
     }
 
 }
@@ -138,16 +153,16 @@ export class Note extends AbstractNote {
         return this.split_text[0]
     }
 
-    fieldFromLine(line: string): [string, string] {
+    fieldFromLine(line: string): [string, string, boolean] {
         /*From a given line, determine the next field to add text into.
 
         Then, return the stripped line, and the field.*/
         for (let field of this.field_names) {
             if (line.startsWith(field + ":")) {
-                return [line.slice((field + ":").length), field]
+                return [line.slice((field + ":").length), field, true]
             }
         }
-        return [line,this.current_field]
+        return [line,this.current_field, false]
     }
 
     getFields(): Record<string, string> {
@@ -156,9 +171,20 @@ export class Note extends AbstractNote {
             fields[field] = ""
         }
         for (let line of this.split_text.slice(1)) {
-            [line, this.current_field] = this.fieldFromLine(line)
+            let is_explicit: boolean
+            [line, this.current_field, is_explicit] = this.fieldFromLine(line)
+            if (is_explicit) {
+                if (this.explicit_fields.has(this.current_field)) {
+                    fields[this.current_field] = ""
+                }
+                this.explicit_fields.add(this.current_field)
+            }
             fields[this.current_field] += line + "\n"
         }
+        if (fields[this.field_names[0]]?.trim()) {
+            this.explicit_fields.add(this.field_names[0])
+        }
+        this.explicit_fields = new Set(this.field_names.filter(field => this.explicit_fields.has(field)))
         for (let key in fields) {
             fields[key] = this.formatter.format(
                 fields[key].trim(),
@@ -209,18 +235,32 @@ export class InlineNote extends AbstractNote {
 
     getFields(): Record<string, string> {
         let fields: Record<string, string> = {}
+        let explicit_fields = new Set<string>()
         for (let field of this.field_names) {
             fields[field] = ""
         }
         for (let word of this.text.split(" ")) {
+            let is_explicit = false
             for (let field of this.field_names) {
                 if (word === field + ":") {
                     this.current_field = field
+                    is_explicit = true
                     word = ""
+                    break
                 }
+            }
+            if (is_explicit) {
+                if (explicit_fields.has(this.current_field)) {
+                    fields[this.current_field] = ""
+                }
+                explicit_fields.add(this.current_field)
             }
             fields[this.current_field] += word + " "
         }
+        if (fields[this.field_names[0]]?.trim()) {
+            explicit_fields.add(this.field_names[0])
+        }
+        this.explicit_fields = new Set(this.field_names.filter(field => explicit_fields.has(field)))
         for (let key in fields) {
             fields[key] = this.formatter.format(
                 fields[key].trim(),
@@ -245,6 +285,7 @@ export class RegexNote {
 	curly_cloze: boolean
 	highlights_to_cloze: boolean
 	formatter: FormatConverter
+	explicit_fields: Set<string>
 
 	constructor(
 			match: RegExpMatchArray,
@@ -261,6 +302,7 @@ export class RegexNote {
 		this.identifier = id ? parseInt(this.match.pop()) : null
 		this.tags = tags ? this.match.pop().slice(TAG_PREFIX.length).split(TAG_SEP) : []
 		this.field_names = fields_dict[note_type]
+		this.explicit_fields = new Set()
 		this.curly_cloze = curly_cloze
 		this.formatter = formatter
 		this.highlights_to_cloze = highlights_to_cloze
@@ -268,12 +310,21 @@ export class RegexNote {
 
 	getFields(): Record<string, string> {
 		let fields: Record<string, string> = {}
+		let explicit_fields = new Set<string>()
         for (let field of this.field_names) {
             fields[field] = ""
         }
-		for (let index in this.match.slice(1)) {
-			fields[this.field_names[index]] = this.match.slice(1)[index] ? this.match.slice(1)[index] : ""
+		const captures = this.match.slice(1)
+		for (let index in captures) {
+			const field_name = this.field_names[index]
+			const field_value = captures[index]
+			if (field_name === undefined || field_value === undefined) {
+				continue
+			}
+			fields[field_name] = field_value
+			explicit_fields.add(field_name)
 		}
+		this.explicit_fields = new Set(this.field_names.filter(field => explicit_fields.has(field)))
 		for (let key in fields) {
             fields[key] = this.formatter.format(
                 fields[key].trim(),
@@ -290,14 +341,27 @@ export class RegexNote {
 		template["fields"] = this.getFields()
 		const file_link_fields = data.file_link_fields
 		if (url) {
-            this.formatter.format_note_with_url(template, url, file_link_fields[this.note_type])
+			const file_link_field = file_link_fields[this.note_type]
+			if (file_link_field) {
+				if (template["fields"][file_link_field] === undefined) {
+					template["fields"][file_link_field] = ""
+				}
+				this.explicit_fields.add(file_link_field)
+				this.formatter.format_note_with_url(template, url, file_link_field)
+			}
         }
         if (Object.keys(frozen_fields_dict).length) {
             this.formatter.format_note_with_frozen_fields(template, frozen_fields_dict)
         }
 		if (context) {
 			const context_field = data.context_fields[this.note_type]
-			template["fields"][context_field] += context
+			if (context_field) {
+				if (template["fields"][context_field] === undefined) {
+					template["fields"][context_field] = ""
+				}
+				this.explicit_fields.add(context_field)
+				template["fields"][context_field] += context
+			}
 		}
 		if (this.note_type.includes("Cloze") && !(note_has_clozes(template))) {
 			this.identifier = CLOZE_ERROR //An error code that says "don't add this note!"
@@ -312,6 +376,6 @@ export class RegexNote {
 		}
 		template["tags"].push(...this.tags)
         template["deckName"] = deck
-		return {note: template, identifier: this.identifier}
+		return {note: template, identifier: this.identifier, explicit_fields: [...this.explicit_fields]}
 	}
 }

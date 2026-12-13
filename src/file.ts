@@ -6,6 +6,7 @@ import { FileData } from './interfaces/settings-interface'
 import { Note, InlineNote, RegexNote, CLOZE_ERROR, NOTE_TYPE_ERROR, TAG_SEP, ID_REGEXP_STR, TAG_REGEXP_STR } from './note'
 import { Md5 } from 'ts-md5/dist/md5';
 import * as AnkiConnect from './anki'
+import { buildUpdateFields } from './partial-field-sync'
 import * as c from './constants'
 import { FormatConverter } from './format'
 import { CachedMetadata, HeadingCache } from 'obsidian'
@@ -212,7 +213,7 @@ abstract class AbstractFile {
         for (let parsed of this.notes_to_edit) {
             actions.push(
                 AnkiConnect.updateNoteFields(
-                    parsed.identifier, parsed.note.fields
+                    parsed.identifier, buildUpdateFields(parsed.note.fields, parsed.explicit_fields)
                 )
             )
         }

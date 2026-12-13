@@ -74,6 +74,8 @@ Current features (check out the wiki for more details):
     * `**/private/**` - Ignore all files in folders that are called `private` no matter where they are in the vault
     * `[Pp]rivate*/**` - Ignore all files and folders in the root of the vault that start with `private` or with `Private`
 * **Updating notes from file** - Your text files are the canonical source of the notes.
+  * When editing an existing note, only fields present in its Markdown block are sent to Anki. Omitted fields keep their current Anki values; an explicitly empty field (for example, `Back:`) clears that field.
+  * The first field can be written without a field label. Repeated field labels use the last occurrence.
 * **Tags**, including **tags for an entire file**.
 * **Adding to user-specified deck** on a *per-file* basis.
 * **Markdown formatting**.
