@@ -1,4 +1,4 @@
-# Obsidian_to_Anki
+# Obsidian_to_Anki_mod_LDANG
 Plugin to add flashcards from a text or markdown file to Anki. Run in Obsidian as a plugin, or from the command-line as a python script. Built with [Obsidian](https://obsidian.md/) markdown syntax in mind. Supports **user-defined custom syntax for flashcards.**  
 See the [Trello](https://trello.com/b/6MXEizGg/obsidiantoanki) for planned features.
 
@@ -76,6 +76,10 @@ Current features (check out the wiki for more details):
 * **Updating notes from file** - Your text files are the canonical source of the notes.
   * When editing an existing note, only fields present in its Markdown block are sent to Anki. Omitted fields keep their current Anki values; an explicitly empty field (for example, `Back:`) clears that field.
   * The first field can be written without a field label. Repeated field labels use the last occurrence.
+* **Retryable sync** - Failed reads, parses, and Anki operations remain eligible for a later scan; successful note IDs and media uploads are retained.
+* **Safe Markdown writeback** - The plugin adds note IDs only when the file still matches the content snapshot used for the sync.
+* **Settings-aware file cache** - Parser, settings, file metadata, and referenced media changes invalidate the relevant file cache.
+* **Anki-owned tags** - Tag sync removes only tags managed by the plugin and preserves tags added directly in Anki.
 * **Tags**, including **tags for an entire file**.
 * **Adding to user-specified deck** on a *per-file* basis.
 * **Markdown formatting**.

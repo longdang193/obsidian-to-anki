@@ -39,8 +39,10 @@ export interface FileData {
 	file_link_fields: Record<string, string>
 	context_fields: Record<string, string>
 	template: AnkiConnectNote
-	EXISTING_IDS: number[]
+	EXISTING_IDS: Set<number>
 	vault_name: string
+	cache_fingerprint: string
+	plugin_managed_tags: string[]
 
 	FROZEN_REGEXP: RegExp
 	DECK_REGEXP: RegExp

@@ -9,7 +9,7 @@ import * as AnkiConnect from './anki'
 import { buildUpdateFields } from './partial-field-sync'
 import * as c from './constants'
 import { FormatConverter } from './format'
-import { CachedMetadata, HeadingCache } from 'obsidian'
+import { CachedMetadata, HeadingCache, FileStats } from 'obsidian'
 
 const double_regexp: RegExp = /(?:\r\n|\r|\n)((?:\r\n|\r|\n)(?:<!--)?ID: \d+)/g
 
@@ -77,6 +77,7 @@ abstract class AbstractFile {
     original_file: string
     data: FileData
     file_cache: CachedMetadata
+    stat?: FileStats
 
     frozen_fields_dict: FROZEN_FIELDS_DICT
     target_deck: string
@@ -90,18 +91,34 @@ abstract class AbstractFile {
 
     note_ids: Array<number | null>
     card_ids: number[]
+    inline_id_indexes: number[] = []
+    inline_notes_to_add: AnkiConnectNote[] = []
+    regex_id_indexes: number[] = []
+    regex_notes_to_add: AnkiConnectNote[] = []
+    existing_fields: Record<number, Record<string, string>>
+    sync_failed: boolean
+    failed_operations: Set<string>
     tags: string[]
+    managed_tags: Set<string>
 
     formatter: FormatConverter
 
-    constructor(file_contents: string, path:string, url: string, data: FileData, file_cache: CachedMetadata) {
+    constructor(file_contents: string, path:string, url: string, data: FileData, file_cache: CachedMetadata, stat?: FileStats, mediaNameForPath?: (path: string) => string) {
         this.data = data
-        this.file = file_contents
+        this.file = file_contents.replace(/\r\n?/g, "\n")
         this.path = path
         this.url = url
         this.original_file = this.file
         this.file_cache = file_cache
-        this.formatter = new FormatConverter(file_cache, this.data.vault_name)
+        this.stat = stat
+        this.formatter = new FormatConverter(file_cache, this.data.vault_name, mediaNameForPath)
+        this.card_ids = []
+        this.existing_fields = {}
+        this.sync_failed = false
+        this.failed_operations = new Set()
+        this.managed_tags = new Set(this.data.plugin_managed_tags || [])
+        for (const tag of this.data.template.tags || []) if (tag) this.managed_tags.add(tag)
+        this.note_ids = []
     }
 
     setup_frozen_fields_dict() {
@@ -137,6 +154,7 @@ abstract class AbstractFile {
     setup_global_tags() {
         const result = this.file.match(this.data.TAG_REGEXP)
         this.global_tags = result ? result[1] : ""
+        for (const tag of this.global_tags.split(TAG_SEP).filter(Boolean)) this.managed_tags.add(tag)
     }
 
     getHash(): string {
@@ -149,6 +167,47 @@ abstract class AbstractFile {
         for (let match of this.file.matchAll(this.data.EMPTY_REGEXP)) {
             this.notes_to_delete.push(parseInt(match[1]))
         }
+    }
+
+    removeStaleIds() {
+        const staleId = /(?:<!--)?ID: (\d+)(?:-->)?/g
+        const patterns = [this.data.NOTE_REGEXP, this.data.INLINE_REGEXP]
+        const customRegexps = (this.data as any).custom_regexps || (this as any).custom_regexps || {}
+        for (const regexp of Object.values(customRegexps)) {
+            if (!regexp) continue
+            for (const withTags of [true, false]) {
+                for (const withId of [true, false]) {
+                    patterns.push(new RegExp(regexp + (withTags ? TAG_REGEXP_STR : '') + (withId ? ID_REGEXP_STR : ''), 'gm'))
+                }
+            }
+        }
+        for (const pattern of patterns) {
+            const globalPattern = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : pattern.flags + 'g')
+            this.file = this.file.replace(globalPattern, match => match.replace(staleId, (idMatch, id) => this.data.EXISTING_IDS.has(Number(id)) ? idMatch : ''))
+        }
+    }
+
+    getIDsOnlyFile(): string {
+        return this.getFileWithIDs(this.original_file)
+    }
+
+    getFileWithIDs(sourceFile: string = this.file): string {
+        const normal: [number, string][] = []
+        this.id_indexes.forEach((position, index) => {
+            const identifier = this.note_ids[index]
+            if (identifier) normal.push([position, id_to_str(identifier, false, this.data.comment)])
+        })
+        const inline: [number, string][] = []
+        this.inline_id_indexes.forEach((position, index) => {
+            const identifier = this.note_ids[index + this.notes_to_add.length]
+            if (identifier) inline.push([position, id_to_str(identifier, true, this.data.comment)])
+        })
+        const regex: [number, string][] = []
+        this.regex_id_indexes.forEach((position, index) => {
+            const identifier = this.note_ids[index + this.notes_to_add.length + this.inline_notes_to_add.length]
+            if (identifier) regex.push([position, "\n" + id_to_str(identifier, false, this.data.comment)])
+        })
+        return string_insert(sourceFile, normal.concat(inline, regex)).replace(double_regexp, "$1")
     }
 
     getContextAtIndex(position: number): string {
@@ -236,15 +295,16 @@ abstract class AbstractFile {
         let IDs: number[] = []
         for (let parsed of this.notes_to_edit) {
             IDs.push(parsed.identifier)
+            for (const tag of parsed.note.tags || []) if (tag) this.managed_tags.add(tag)
         }
-        return AnkiConnect.removeTags(IDs, this.tags.join(" "))
+        return AnkiConnect.removeTags(IDs, [...this.managed_tags].join(" "))
     }
 
     getAddTags(): AnkiConnect.AnkiConnectRequest {
         let actions: AnkiConnect.AnkiConnectRequest[] = []
         for (let parsed of this.notes_to_edit) {
             actions.push(
-                AnkiConnect.addTags([parsed.identifier], parsed.note.tags.join(" ") + " " + this.global_tags)
+                AnkiConnect.addTags([parsed.identifier], (parsed.note.tags || []).join(" ") + " " + this.global_tags)
             )
         }
         return AnkiConnect.multi(actions)
@@ -255,14 +315,10 @@ abstract class AbstractFile {
 export class AllFile extends AbstractFile {
     ignore_spans: [number, number][]
     custom_regexps: Record<string, string>
-    inline_notes_to_add: AnkiConnectNote[]
-    inline_id_indexes: number[]
-    regex_notes_to_add: AnkiConnectNote[]
-    regex_id_indexes: number[]
 
-    constructor(file_contents: string, path:string, url: string, data: FileData, file_cache: CachedMetadata) {
-        super(file_contents, path, url, data, file_cache)
-        this.custom_regexps = data.custom_regexps
+    constructor(file_contents: string, path:string, url: string, data: FileData, file_cache: CachedMetadata, stat?: FileStats, mediaNameForPath?: (path: string) => string) {
+        super(file_contents, path, url, data, file_cache, stat, mediaNameForPath)
+        this.custom_regexps = data.custom_regexps || (data as any).compiled_custom_regexps || {}
     }
 
     add_spans_to_ignore() {
@@ -297,6 +353,8 @@ export class AllFile extends AbstractFile {
         this.regex_id_indexes = []
         this.notes_to_edit = []
         this.notes_to_delete = []
+        this.note_ids = []
+        this.card_ids = []
     }
 
     scanNotes() {
@@ -321,7 +379,7 @@ export class AllFile extends AbstractFile {
                 parsed.note.tags.push(...this.global_tags.split(TAG_SEP))
                 this.notes_to_add.push(parsed.note)
                 this.id_indexes.push(position)
-            } else if (!this.data.EXISTING_IDS.includes(parsed.identifier)) {
+            } else if (!this.data.EXISTING_IDS.has(parsed.identifier)) {
                 if (parsed.identifier == CLOZE_ERROR) {
                     continue
                 }
@@ -359,7 +417,7 @@ export class AllFile extends AbstractFile {
                 parsed.note.tags.push(...this.global_tags.split(TAG_SEP))
                 this.inline_notes_to_add.push(parsed.note)
                 this.inline_id_indexes.push(position)
-            } else if (!this.data.EXISTING_IDS.includes(parsed.identifier)) {
+            } else if (!this.data.EXISTING_IDS.has(parsed.identifier)) {
                 // Need to show an error
                 if (parsed.identifier == CLOZE_ERROR) {
                     continue
@@ -393,7 +451,7 @@ export class AllFile extends AbstractFile {
                         this.data.add_context ? this.getContextAtIndex(match.index) : ""
                     )
                     if (search_id) {
-                        if (!(this.data.EXISTING_IDS.includes(parsed.identifier))) {
+                        if (!(this.data.EXISTING_IDS.has(parsed.identifier))) {
                             if (parsed.identifier == CLOZE_ERROR) {
                                 // This means it wasn't actually a note! So we should remove it from ignore_spans
                                 this.ignore_spans.pop()
@@ -419,6 +477,7 @@ export class AllFile extends AbstractFile {
     }
 
     scanFile() {
+        this.removeStaleIds()
         this.setupScan()
         this.scanNotes()
         this.scanInlineNotes()

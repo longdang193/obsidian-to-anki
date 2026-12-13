@@ -3,6 +3,7 @@ import { basename, extname } from 'path'
 import { Converter } from 'showdown'
 import { CachedMetadata } from 'obsidian'
 import * as c from './constants'
+import { mediaDestinationName } from './sync-state'
 
 import showdownHighlight from 'showdown-highlight'
 
@@ -46,11 +47,13 @@ export class FormatConverter {
 	file_cache: CachedMetadata
 	vault_name: string
 	detectedMedia: Set<string>
+	mediaNameForPath: (path: string) => string
 
-	constructor(file_cache: CachedMetadata, vault_name: string) {
+	constructor(file_cache: CachedMetadata, vault_name: string, mediaNameForPath: (path: string) => string = mediaDestinationName) {
 		this.vault_name = vault_name
 		this.file_cache = file_cache
 		this.detectedMedia = new Set()
+		this.mediaNameForPath = mediaNameForPath
 	}
 
 	getUrlFromLink(link: string): string {
@@ -101,11 +104,11 @@ export class FormatConverter {
 			if (note_text.includes(embed.original)) {
 				this.detectedMedia.add(embed.link)
 				if (AUDIO_EXTS.includes(extname(embed.link))) {
-					note_text = note_text.replace(new RegExp(c.escapeRegex(embed.original), "g"), "[sound:" + basename(embed.link) + "]")
+					note_text = note_text.replace(new RegExp(c.escapeRegex(embed.original), "g"), "[sound:" + this.mediaNameForPath(embed.link) + "]")
 				} else if (IMAGE_EXTS.includes(extname(embed.link))) {
 					note_text = note_text.replace(
 						new RegExp(c.escapeRegex(embed.original), "g"),
-						'<img src="' + basename(embed.link) + '" alt="' + embed.displayText + '">'
+						'<img src="' + this.mediaNameForPath(embed.link) + '" alt="' + embed.displayText + '">'
 					)
 				} else {
 					console.warn("Unsupported extension: ", extname(embed.link))

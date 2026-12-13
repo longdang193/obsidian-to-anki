@@ -128,6 +128,7 @@ abstract class AbstractNote {
 }
 
 export class Note extends AbstractNote {
+    unknown_fields_logged: Set<string> = new Set()
 
     getSplitText(): string[] {
         return this.text.split("\n")
@@ -160,6 +161,17 @@ export class Note extends AbstractNote {
         for (let field of this.field_names) {
             if (line.startsWith(field + ":")) {
                 return [line.slice((field + ":").length), field, true]
+            }
+        }
+        const colonIndex = line.indexOf(':')
+        if (colonIndex > 0) {
+            const potentialField = line.slice(0, colonIndex).trim()
+            if (/^[\p{L}\p{N}_-]+$/u.test(potentialField)) {
+                if (!this.unknown_fields_logged.has(potentialField)) {
+                    this.unknown_fields_logged.add(potentialField)
+                    console.warn(`Unknown field "${potentialField}" in note type "${this.note_type}". Field will be ignored.`)
+                }
+                return ["", this.current_field, false]
             }
         }
         return [line,this.current_field, false]

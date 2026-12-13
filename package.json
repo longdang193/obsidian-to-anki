@@ -1,5 +1,5 @@
 {
-    "name": "obsidian-to-anki-plugin",
+    "name": "obsidian-to-anki-plugin_mod_LDANG",
     "version": "3.6.0",
     "description": "This is an Anki integration plugin! Designed for efficient bulk exporting.",
     "main": "main.js",
@@ -7,7 +7,7 @@
         "dev": "rollup --config rollup.config.js -w",
         "build": "rollup --config rollup.config.js",
         "test:unit": "node -r ts-node/register --test tests/unit/partial-field-sync.test.js",
-        "copy": "rm -rf tests/defaults/test_vault/.obsidian/plugins/obsidian-to-anki-plugin && mkdir -p tests/defaults/test_vault/.obsidian/plugins/obsidian-to-anki-plugin && cp manifest.json styles.css main.js tests/defaults/test_vault/.obsidian/plugins/obsidian-to-anki-plugin/",
+        "copy": "rm -rf tests/defaults/test_vault/.obsidian/plugins/obsidian-to-anki-plugin_mod_LDANG && mkdir -p tests/defaults/test_vault/.obsidian/plugins/obsidian-to-anki-plugin_mod_LDANG && cp manifest.json styles.css main.js tests/defaults/test_vault/.obsidian/plugins/obsidian-to-anki-plugin_mod_LDANG/",
         "prep-wdio": "bash prepare-wdio.sh",
         "test-wdio": "npm run prep-wdio && docker build -t anki-obsidian . && wdio run ./wdio.conf.ts",
         "test-py": "pip install pytest anki && pytest -vvvs tests/anki/ --junitxml logs/test-reports/pytest.xml",

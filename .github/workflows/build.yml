@@ -1,13 +1,13 @@
 name: Build
 
 env:
-  PLUGIN_NAME: obsidian-to-anki-plugin
+  PLUGIN_NAME: obsidian-to-anki-plugin_mod_LDANG
 
 on:
   push:
-    branches: [ master ]
+    branches: [ main ]
   pull_request:
-    branches: [ master ]
+    branches: [ main ]
 
 jobs:
   build:

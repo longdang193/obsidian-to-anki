@@ -5,16 +5,46 @@ import { DEFAULT_IGNORED_FILE_GLOBS, SettingsTab } from './src/settings'
 import { ANKI_ICON } from './src/constants'
 import { settingToData } from './src/setting-to-data'
 import { FileManager } from './src/files-manager'
+import { FileHashRecord, isMarkdownFile, normalizePersistedState, PERSISTED_STATE_VERSION, stableSerialize } from './src/sync-state'
+import { assertSuccessfulMultiActions, buildNonEmptyMultiActions, mediaCacheKey, mediaDestinationName, shouldRescanMediaDependencies, shouldScanFile } from './src/sync-state'
+import { buildUpdateFields } from './src/partial-field-sync'
+import { AllFile } from './src/file'
+import { InlineNote, Note, RegexNote } from './src/note'
+
+type AddedMediaRecord = { key: string, source_path: string, fingerprint: string, destination: string }
+
+function buildModelFieldRequests(noteTypes: string[]): AnkiConnect.AnkiConnectRequest[] {
+	return noteTypes.map(noteType => ({ action: 'modelFieldNames', version: 6, params: { modelName: noteType } }))
+}
+
+function mapModelFieldResponses(
+	noteTypes: string[],
+	responses: Array<{ error: string | null, result: string[] }>
+): Record<string, string[]> {
+	if (responses.length !== noteTypes.length) throw new Error('AnkiConnect returned an incomplete model field response.')
+	const result: Record<string, string[]> = {}
+	responses.forEach((response, index) => {
+		if (response?.error) throw new Error(response.error)
+		if (!response || !Array.isArray(response.result)) throw new Error('AnkiConnect returned an invalid model field response.')
+		result[noteTypes[index]] = response.result
+	})
+	return result
+}
 
 export default class MyPlugin extends Plugin {
 
 	settings: PluginSettings
 	note_types: Array<string>
 	fields_dict: Record<string, string[]>
-	added_media: string[]
-	file_hashes: Record<string, string>
+	added_media: Array<string | AddedMediaRecord>
+	file_hashes: Record<string, string | FileHashRecord>
+	plugin_managed_tags: string[] = []
+	persisted_extra_data: Record<string, unknown> = {}
+	scan_promise: Promise<void> | null = null
+	scan_requested: boolean = false
+	schedule_id: number | null = null
 
-	async getDefaultSettings(): Promise<PluginSettings> {
+	async getDefaultSettings(loadFromAnki: boolean = true): Promise<PluginSettings> {
 		let settings: PluginSettings = {
 			CUSTOM_REGEXPS: {},
 			FILE_LINK_FIELDS: {},
@@ -45,100 +75,80 @@ export default class MyPlugin extends Plugin {
 			},
 			IGNORED_FILE_GLOBS: DEFAULT_IGNORED_FILE_GLOBS,
 		}
+		if (!loadFromAnki) return settings
 		/*Making settings from scratch, so need note types*/
 		this.note_types = await AnkiConnect.invoke('modelNames') as Array<string>
-		this.fields_dict = await this.generateFieldsDict()
+		this.fields_dict = await this.generateFieldsDict(this.note_types)
 		for (let note_type of this.note_types) {
 			settings["CUSTOM_REGEXPS"][note_type] = ""
-			const field_names: string[] = await AnkiConnect.invoke(
-				'modelFieldNames', {modelName: note_type}
-			) as string[]
-			this.fields_dict[note_type] = field_names
+			const field_names = this.fields_dict[note_type]
 			settings["FILE_LINK_FIELDS"][note_type] = field_names[0]
 		}
 		return settings
 	}
 
-	async generateFieldsDict(): Promise<Record<string, string[]>> {
-		let fields_dict = {}
-		for (let note_type of this.note_types) {
-			const field_names: string[] = await AnkiConnect.invoke(
-				'modelFieldNames', {modelName: note_type}
-			) as string[]
-			fields_dict[note_type] = field_names
-		}
-		return fields_dict
+	async generateFieldsDict(noteTypes: string[] = this.note_types): Promise<Record<string, string[]>> {
+		const actions = buildModelFieldRequests(noteTypes)
+		const responses = await AnkiConnect.invoke('multi', { actions }) as Array<{ error: string | null, result: string[] }>
+		return mapModelFieldResponses(noteTypes, responses)
 	}
 
 	async saveDefault(): Promise<void> {
-		const default_sets = await this.getDefaultSettings()
-		this.saveData(
+		const default_sets = await this.getDefaultSettings(false)
+		await this.saveData(
 			{
+				schema_version: PERSISTED_STATE_VERSION,
 				settings: default_sets,
 				"Added Media": [],
 				"File Hashes": {},
-				fields_dict: {}
+				fields_dict: this.fields_dict || {},
+				"Plugin Managed Tags": []
 			}
 		)
 	}
 
+	async loadPersistedState() {
+		const normalized = normalizePersistedState(await this.loadData())
+		if (normalized.settings === null) {
+			const settings = await this.getDefaultSettings(false)
+			try {
+				Object.assign(settings, await this.getDefaultSettings())
+			} catch (error) {
+				console.warn("Couldn't connect to Anki while generating defaults; starting with offline defaults.", error)
+			}
+			return { ...normalized, settings, fields_dict: this.fields_dict || {}, needs_save: true }
+		}
+		return normalized
+	}
+
 	async loadSettings(): Promise<PluginSettings> {
-		let current_data = await this.loadData()
-		if (current_data == null || Object.keys(current_data).length != 4) {
-			new Notice("Need to connect to Anki generate default settings...")
-			const default_sets = await this.getDefaultSettings()
-			this.saveData(
-				{
-					settings: default_sets,
-					"Added Media": [],
-					"File Hashes": {},
-					fields_dict: {}
-				}
-			)
-			new Notice("Default settings successfully generated!")
-			return default_sets
-		} else {
-			return current_data.settings
-		}
+		const state = await this.loadPersistedState()
+		this.persisted_extra_data = state.extra_data
+		return state.settings as PluginSettings
 	}
 
-	async loadAddedMedia(): Promise<string[]> {
-		let current_data = await this.loadData()
-		if (current_data == null) {
-			await this.saveDefault()
-			return []
-		} else {
-			return current_data["Added Media"]
-		}
+	async loadAddedMedia(): Promise<Array<string | AddedMediaRecord>> {
+		return (await this.loadPersistedState())["Added Media"]
 	}
 
-	async loadFileHashes(): Promise<Record<string, string>> {
-		let current_data = await this.loadData()
-		if (current_data == null) {
-			await this.saveDefault()
-			return {}
-		} else {
-			return current_data["File Hashes"]
-		}
+	async loadFileHashes(): Promise<Record<string, string | FileHashRecord>> {
+		return (await this.loadPersistedState())["File Hashes"]
 	}
 
 	async loadFieldsDict(): Promise<Record<string, string[]>> {
-		let current_data = await this.loadData()
-		if (current_data == null) {
-			await this.saveDefault()
-			const fields_dict = await this.generateFieldsDict()
-			return fields_dict
-		}
-		return current_data.fields_dict
+		return (await this.loadPersistedState()).fields_dict
 	}
 
 	async saveAllData(): Promise<void> {
-		this.saveData(
+		await this.saveData(
 				{
+					...this.persisted_extra_data,
+					schema_version: PERSISTED_STATE_VERSION,
 					settings: this.settings,
 					"Added Media": this.added_media,
 					"File Hashes": this.file_hashes,
-					fields_dict: this.fields_dict
+					fields_dict: this.fields_dict,
+					"Plugin Managed Tags": this.plugin_managed_tags || []
 				}
 		)
 	}
@@ -171,7 +181,7 @@ export default class MyPlugin extends Plugin {
 		// Iterate through the contents of the folder
 		tfolder.children.forEach((child) => {
 			// If it's a TFile, add it to the result
-			if (child instanceof TFile) {
+			if (child instanceof TFile && isMarkdownFile(child)) {
 				allTFiles.push(child);
 			} else if (child instanceof TFolder) {
 				// If it's a TFolder, recursively call the function on it
@@ -184,6 +194,32 @@ export default class MyPlugin extends Plugin {
 	}
 
 	async scanVault() {
+		if (this.scan_promise) {
+			this.scan_requested = true
+			return this.scan_promise
+		}
+		this.scan_promise = (async () => {
+			let first_error: unknown = null
+			do {
+				this.scan_requested = false
+				try {
+					await this.scanVaultOnce()
+				} catch (error) {
+					first_error ||= error
+					console.error('Vault scan failed; no cache state was committed.', error)
+				}
+			} while (this.scan_requested)
+			if (first_error) throw first_error
+		})()
+		try {
+			return await this.scan_promise
+		} finally {
+			this.scan_promise = null
+			this.scan_requested = false
+		}
+	}
+
+	async scanVaultOnce() {
 		new Notice('Scanning vault, check console for details...');
 		console.info("Checking connection to Anki...")
 		try {
@@ -195,6 +231,7 @@ export default class MyPlugin extends Plugin {
 		}
 		new Notice("Successfully connected to Anki! This could take a few minutes - please don't close Anki until the plugin is finished")
 		const data: ParsedSettings = await settingToData(this.app, this.settings, this.fields_dict)
+		data.plugin_managed_tags = this.plugin_managed_tags || []
 		const scanDir = this.app.vault.getAbstractFileByPath(this.settings.Defaults["Scan Directory"])
 		let manager = null;
 		if (scanDir !== null) {
@@ -213,42 +250,84 @@ export default class MyPlugin extends Plugin {
 		
 		await manager.initialiseFiles()
 		await manager.requests_1()
-		this.added_media = Array.from(manager.added_media_set)
+		this.added_media = manager.getAddedMedia()
+		this.plugin_managed_tags = manager.getManagedTags()
 		const hashes = manager.getHashes()
 		for (let key in hashes) {
 			this.file_hashes[key] = hashes[key]
 		}
 		new Notice("All done! Saving file hashes and added media now...")
-		this.saveAllData()
+		await this.saveAllData()
+	}
+
+	configureSchedule() {
+		if (this.schedule_id != null) {
+			window.clearInterval(this.schedule_id)
+			this.schedule_id = null
+		}
+		const minutes = Number(this.settings?.Defaults?.["Scheduling Interval"] || 0)
+		if (minutes > 0) {
+			this.schedule_id = window.setInterval(() => this.runScheduledScan(), minutes * 60 * 1000)
+			this.registerInterval(this.schedule_id)
+		}
+	}
+
+	async runScheduledScan() {
+		try {
+			await this.scanVault()
+		} catch (error) {
+			console.error('Scheduled vault scan failed.', error)
+		}
 	}
 
 	async onload() {
 		console.log('loading Obsidian_to_Anki...');
 		addIcon('anki', ANKI_ICON)
 
+		let persisted_state
 		try {
-			this.settings = await this.loadSettings()
+			persisted_state = await this.loadPersistedState()
+			this.settings = persisted_state.settings as PluginSettings
+			this.added_media = persisted_state["Added Media"]
+			this.file_hashes = persisted_state["File Hashes"]
+			this.fields_dict = persisted_state.fields_dict
+			this.persisted_extra_data = persisted_state.extra_data
+			this.plugin_managed_tags = persisted_state["Plugin Managed Tags"]
 		}
-		catch(e) {
-			new Notice("Couldn't connect to Anki! Check console for error message.")
+		catch(error) {
+			new Notice("Couldn't load plugin settings! Check console for error message.")
+			console.error(error)
 			return
 		}
 
-		this.note_types = Object.keys(this.settings["CUSTOM_REGEXPS"])
-		this.fields_dict = await this.loadFieldsDict()
+		let note_types_from_anki: string[] | null = null
+		try {
+			note_types_from_anki = await AnkiConnect.invoke('modelNames') as string[]
+		} catch (error) {
+			console.warn("Couldn't fetch model names from Anki on load, using saved settings.", error)
+		}
+		this.note_types = note_types_from_anki?.length ? note_types_from_anki : Object.keys(this.settings.CUSTOM_REGEXPS)
+		this.regenerateSettingsRegexps()
 		if (Object.keys(this.fields_dict).length == 0) {
-			new Notice('Need to connect to Anki to generate fields dictionary...')
-			try {
-				this.fields_dict = await this.generateFieldsDict()
-				new Notice("Fields dictionary successfully generated!")
-			}
-			catch(e) {
-				new Notice("Couldn't connect to Anki! Check console for error message.")
-				return
+			if (note_types_from_anki?.length) {
+				try {
+					this.fields_dict = await this.generateFieldsDict(this.note_types)
+				} catch (error) {
+					console.warn("Couldn't connect to Anki to generate fields dictionary; keeping saved settings.", error)
+					this.fields_dict = {}
+				}
 			}
 		}
-		this.added_media = await this.loadAddedMedia()
-		this.file_hashes = await this.loadFileHashes()
+		if (note_types_from_anki?.length) {
+			try {
+				const refreshed = await this.generateFieldsDict(this.note_types)
+				const changed = persisted_state.needs_save || stableSerialize(refreshed) !== stableSerialize(this.fields_dict)
+				this.fields_dict = refreshed
+				if (changed) await this.saveAllData()
+			} catch (error) {
+				console.warn("Couldn't refresh Anki fields dictionary on load; using saved fields.", error)
+			}
+		}
 
 		this.addSettingTab(new SettingsTab(this.app, this));
 
@@ -263,11 +342,32 @@ export default class MyPlugin extends Plugin {
 			 	await this.scanVault()
 			 }
 		})
+		this.configureSchedule()
+		if (persisted_state.needs_save) await this.saveAllData()
 	}
 
 	async onunload() {
 		console.log("Saving settings for Obsidian_to_Anki...")
-		this.saveAllData()
+		await this.saveAllData()
 		console.log('unloading Obsidian_to_Anki...');
 	}
 }
+
+Object.assign(MyPlugin, {
+	AllFile,
+	FileManager,
+	InlineNote,
+	Note,
+	RegexNote,
+	assertSuccessfulMultiActions,
+	buildModelFieldRequests,
+	buildNonEmptyMultiActions,
+	buildUpdateFields,
+	mapModelFieldResponses,
+	mediaCacheKey,
+	mediaDestinationName,
+	isMarkdownFile,
+	normalizePersistedState,
+	shouldRescanMediaDependencies,
+	shouldScanFile,
+})

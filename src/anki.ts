@@ -1,4 +1,6 @@
 const ANKI_PORT: number = 8765
+const ANKI_REQUEST_TIMEOUT_MS = 30_000
+const ANKI_RETRY_DELAYS_MS = [250, 1_000]
 
 import { AnkiConnectNote } from './interfaces/note-interface'
 
@@ -10,31 +12,43 @@ export interface AnkiConnectRequest {
 
 export function invoke(action: string, params={}) {
     return new Promise((resolve, reject) => {
-        const xhr = new XMLHttpRequest()
-        xhr.addEventListener('error', () => reject('failed to issue request'));
-        xhr.addEventListener('load', () => {
-            try {
-                const response = JSON.parse(xhr.responseText);
-                if (Object.getOwnPropertyNames(response).length != 2) {
-                    throw 'response has an unexpected number of fields';
-                }
-                if (!response.hasOwnProperty('error')) {
-                    throw 'response is missing required error field';
-                }
-                if (!response.hasOwnProperty('result')) {
-                    throw 'response is missing required result field';
-                }
-                if (response.error) {
-                    throw response.error;
-                }
-                resolve(response.result);
-            } catch (e) {
-                reject(e);
+        let retryIndex = 0
+        const send = () => {
+            const xhr = new XMLHttpRequest()
+            let settled = false
+            const retryOrReject = (error: Error) => {
+                if (settled) return
+                settled = true
+                if (retryIndex < ANKI_RETRY_DELAYS_MS.length) {
+					setTimeout(send, ANKI_RETRY_DELAYS_MS[retryIndex++])
+                } else reject(error)
             }
-        });
-
-        xhr.open('POST', 'http://127.0.0.1:' + ANKI_PORT.toString());
-        xhr.send(JSON.stringify({action, version: 6, params}));
+            xhr.timeout = ANKI_REQUEST_TIMEOUT_MS
+            xhr.addEventListener('error', () => retryOrReject(new Error(`Failed to issue AnkiConnect request: ${action}`)))
+            xhr.addEventListener('timeout', () => retryOrReject(new Error(`AnkiConnect request timed out: ${action}`)))
+            xhr.addEventListener('abort', () => retryOrReject(new Error(`AnkiConnect request aborted: ${action}`)))
+            xhr.addEventListener('load', () => {
+                if (settled) return
+                settled = true
+                try {
+                    const response = JSON.parse(xhr.responseText)
+                    if (Object.getOwnPropertyNames(response).length != 2) throw new Error('response has an unexpected number of fields')
+                    if (!Object.prototype.hasOwnProperty.call(response, 'error')) throw new Error('response is missing required error field')
+                    if (!Object.prototype.hasOwnProperty.call(response, 'result')) throw new Error('response is missing required result field')
+                    if (response.error) throw new Error(String(response.error))
+                    resolve(response.result)
+                } catch (error) {
+                    reject(error)
+                }
+            })
+            try {
+                xhr.open('POST', 'http://127.0.0.1:' + ANKI_PORT.toString())
+                xhr.send(JSON.stringify({action, version: 6, params}))
+            } catch (error) {
+                retryOrReject(error instanceof Error ? error : new Error(String(error)))
+            }
+        }
+        send()
     });
 }
 

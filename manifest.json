@@ -1,10 +1,10 @@
 {
-  "id": "obsidian-to-anki-plugin",
-  "name": "Obsidian_to_Anki",
-  "version": "3.6.0",
+  "id": "obsidian-to-anki-plugin_mod_LDANG",
+  "name": "Obsidian_to_Anki_mod_LDANG",
+  "version": "3.6.0_mod_LDANG_1.0",
   "minAppVersion": "0.9.20",
-  "description": "This is an Anki integration plugin! Designed for efficient bulk exporting.",
-  "author": "Pseudonium",
+  "description": "Obsidian_to_Anki with partial field sync - only updates fields present in the markdown block, leaving other fields unchanged.",
+  "author": "LDANG (Mod by LONG)",
   "authorUrl": "https://github.com/Pseudonium/Obsidian_to_Anki",
   "isDesktopOnly": true
 }

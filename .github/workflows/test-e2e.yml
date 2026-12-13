@@ -1,14 +1,14 @@
 name: Test e2e
 
 env:
-  PLUGIN_NAME: obsidian-to-anki-plugin
+  PLUGIN_NAME: obsidian-to-anki-plugin_mod_LDANG
   NODE_V: '18.x'
 
 on:
   # push:
   #   branches: [ master ]
   pull_request:
-    branches: [ master ]
+    branches: [ main ]
   repository_dispatch:
     types: [ok-to-test-command]
 
