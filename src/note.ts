@@ -166,7 +166,8 @@ export class Note extends AbstractNote {
         const colonIndex = line.indexOf(':')
         if (colonIndex > 0) {
             const potentialField = line.slice(0, colonIndex).trim()
-            if (/^[\p{L}\p{N}_-]+$/u.test(potentialField)) {
+            const isDoubleColonMarker = line[colonIndex + 1] === ':'
+            if (!isDoubleColonMarker && /^[\p{L}\p{N}_-]+$/u.test(potentialField)) {
                 if (!this.unknown_fields_logged.has(potentialField)) {
                     this.unknown_fields_logged.add(potentialField)
                     console.warn(`Unknown field "${potentialField}" in note type "${this.note_type}". Field will be ignored.`)

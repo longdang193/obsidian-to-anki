@@ -113,6 +113,26 @@ test('continues to ignore and report single-token unknown field labels', () => {
   assert.match(warnings[0][0], /Unknown field "MissingField"/);
 });
 
+test('preserves INSTARTcN double-colon markers as note content', () => {
+  const content = 'INSTARTc1::Allerdings::INEND INSTARTc2::kommt::INEND man INSTARTc2::eine Zeit lang ⚫ nicht an das Geld ran::INEND.';
+  const note = new Note(
+    `Basic\n${content}`,
+    parserFields,
+    false,
+    false,
+    identityFormatter,
+  );
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => warnings.push(args);
+  try {
+    assert.deepEqual(note.getFields(), { Front: content, Back: '' });
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.deepEqual(warnings, []);
+});
+
 test('updates include present fields only and preserve empty values', () => {
   assert.deepEqual(
     buildUpdateFields({ Front: 'new question', Back: '' }, ['Front', 'Back']),
