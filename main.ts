@@ -226,9 +226,11 @@ export default class MyPlugin extends Plugin {
 			await AnkiConnect.invoke('modelNames')
 		}
 		catch(e) {
+			console.error("Anki connection check failed.", e)
 			new Notice("Error, couldn't connect to Anki! Check console for error message.")
 			return
 		}
+		console.info("Anki connection check succeeded.")
 		new Notice("Successfully connected to Anki! This could take a few minutes - please don't close Anki until the plugin is finished")
 		const data: ParsedSettings = await settingToData(this.app, this.settings, this.fields_dict)
 		data.plugin_managed_tags = this.plugin_managed_tags || []
@@ -258,6 +260,7 @@ export default class MyPlugin extends Plugin {
 		}
 		new Notice("All done! Saving file hashes and added media now...")
 		await this.saveAllData()
+		console.info("Vault sync completed.")
 	}
 
 	configureSchedule() {
