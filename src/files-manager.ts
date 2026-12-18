@@ -23,6 +23,25 @@ interface PendingMediaAction {
     record: AddedMediaRecord
 }
 
+interface AddNoteResult {
+    error: string | null
+    result: unknown
+}
+
+interface RecoveryNoteInfo {
+    noteId: number
+    modelName: string
+    tags: string[]
+    fields: Record<string, { value: string }>
+}
+
+const isNoteId = (id: unknown): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0
+const normalizeField = (value: string): string => value.replace(/\r\n?/g, '\n').trim()
+
+function fieldSignature(fields: Record<string, string>): string {
+    return JSON.stringify(Object.keys(fields).sort().map(name => [name, normalizeField(fields[name])]))
+}
+
 export class FileManager {
     app: App
     data: ParsedSettings
@@ -272,33 +291,73 @@ export class FileManager {
         })
     }
 
-    async findDuplicateNoteId(file: AllFile, note: AnkiConnectNote) {
-        const noteIds = await AnkiConnect.invoke('findNotes', { query: `"${encodeURIComponent(file.path)}"` }) as number[]
-        if (!Array.isArray(noteIds) || !noteIds.length) return null
-        const noteInfos = await AnkiConnect.invoke('notesInfo', { notes: noteIds }) as any[]
-        if (!Array.isArray(noteInfos)) return null
-        const expected = Object.entries(note.fields || {}).filter(([, value]) => String(value ?? '').trim()).map(([name, value]) => [name, String(value).replace(/\r\n?/g, '\n').trim()])
-        if (!expected.length) return null
-        const matches = noteInfos.filter(candidate => candidate?.modelName === note.modelName && expected.every(([name, value]) => String(candidate.fields?.[name]?.value ?? '').replace(/\r\n?/g, '\n').trim() === value))
-        return matches.length === 1 ? matches[0].noteId : null
+    private async loadRecoveryNotes(tag: string): Promise<RecoveryNoteInfo[]> {
+        const ids = await AnkiConnect.invoke('findNotes', { query: `tag:${tag}` }) as unknown
+        if (!Array.isArray(ids) || !ids.length || !ids.every(isNoteId)) return []
+        const notes = await AnkiConnect.invoke('notesInfo', { notes: ids }) as RecoveryNoteInfo[]
+        // Incomplete lookup cannot prove uniqueness; do not adopt any note.
+        if (!Array.isArray(notes) || notes.length !== ids.length
+            || new Set(notes.map(note => note?.noteId)).size !== ids.length
+            || !ids.every(id => notes.some(note => note?.noteId === id))) return []
+        if (!notes.every(note => Array.isArray(note.tags) && note.tags.includes(tag))) return []
+        return notes
     }
 
-    async recoverDuplicateAddNotes(group: any) {
-        let fileResponses: any[]
+    private async recoverDuplicateAddNotes(group: { response: unknown; owners: WorkItem[] }) {
+        let fileResponses: unknown[]
         try { fileResponses = AnkiConnect.parse(group.response) } catch { return }
-        for (let fileIndex = 0; fileIndex < fileResponses.length; fileIndex++) {
-            const file: AllFile | undefined = group.owners[fileIndex]?.ownFile
+        const reserved = new Set<number>()
+        for (const { ownFile } of this.work_items) {
+            for (const { identifier } of ownFile.notes_to_edit) if (isNoteId(identifier)) reserved.add(identifier)
+            for (const id of ownFile.notes_to_delete) reserved.add(id)
+        }
+        const parsed: Array<{ file: AllFile; responses: AddNoteResult[] }> = []
+        for (const [index, response] of fileResponses.entries()) {
+            const file = group.owners[index]?.ownFile
             if (!file) continue
-            let noteResponses: any[]
-            try { noteResponses = AnkiConnect.parse(fileResponses[fileIndex]) } catch { continue }
-            for (let noteIndex = 0; noteIndex < noteResponses.length; noteIndex++) {
-                const response = noteResponses[noteIndex]
-                if (!/duplicate/i.test(String(response?.error || ''))) continue
-                try {
-                    const id = await this.findDuplicateNoteId(file, file.all_notes_to_add[noteIndex])
-                    if (id !== null) { response.error = null; response.result = id }
-                } catch (error) { console.warn(`Could not recover duplicate Anki note for ${file.path}.`, error) }
+            try {
+                const responses = AnkiConnect.parse<AddNoteResult[]>(response)
+                parsed.push({ file, responses })
+                for (const { error, result } of responses) if (error === null && isNoteId(result)) reserved.add(result)
+            } catch { continue }
+        }
+        for (const { file, responses } of parsed) {
+            const duplicates = responses.flatMap(({ error }, index) => /duplicate/i.test(error ?? '') ? [index] : [])
+            if (!duplicates.length) continue
+            try {
+                const candidates = await this.loadRecoveryNotes(file.getRecoveryTag())
+                if (!candidates.length) continue
+                const signatures = file.all_notes_to_add.map(note => JSON.stringify([note.modelName, fieldSignature(note.fields)]))
+                for (const index of duplicates) {
+                    const note: AnkiConnectNote | undefined = file.all_notes_to_add[index]
+                    const signature = signatures[index]
+                    if (!note || signatures.indexOf(signature) !== signatures.lastIndexOf(signature)) continue
+                    const expected = Object.entries(note.fields)
+                    const matches = candidates.filter(candidate => candidate.modelName === note.modelName
+                        && expected.length > 0 && expected.every(([name, value]) => {
+                            const actual = candidate.fields?.[name]?.value
+                            return typeof actual === 'string' && normalizeField(actual) === normalizeField(value)
+                        }))
+                    if (matches.length !== 1 || reserved.has(matches[0].noteId)) continue
+                    const id = matches[0].noteId
+                    responses[index].error = null
+                    responses[index].result = id
+                    reserved.add(id)
+                }
+            } catch (error) {
+                console.warn(`Could not recover duplicate Anki note for ${file.path}.`, error)
             }
+        }
+    }
+
+    private async clearRecoveryTags(actions: AnkiConnect.AnkiConnectRequest[]): Promise<void> {
+        if (!actions.length) return
+        try {
+            const results = AnkiConnect.validateMultiResults(actions, await AnkiConnect.invoke('multi', { actions }))
+            if (results.some(actionHasFailure)) console.warn('AnkiConnect could not clear every temporary sync recovery tag.')
+        } catch (error) {
+            // The IDs are already on disk. A leftover recovery tag is safer than replaying a mutation.
+            console.warn('AnkiConnect could not clear temporary sync recovery tags.', error)
         }
     }
 
@@ -362,6 +421,7 @@ export class FileManager {
                 console.error(`Failed to read existing Anki notes for ${file.path}; leaving it retryable.`, error)
             }
         }
+        const recoveryCleanup: AnkiConnect.AnkiConnectRequest[] = []
         for (const workItem of this.work_items) {
             const file = workItem.ownFile
             for (const tag of file.managed_tags) this.managed_tags_set.add(tag)
@@ -380,10 +440,15 @@ export class FileManager {
                     if (!conflict) await this.app.vault.modify(workItem.sourceFile, next)
                 }
                 if (conflict) this.markFileFailure(file, 'writeMarkdown', 'File changed during the scan; leaving it retryable.')
+                else {
+                    const ids = file.note_ids.filter(isNoteId)
+                    if (ids.length) recoveryCleanup.push(AnkiConnect.removeTags(ids, file.getRecoveryTag()))
+                }
             } catch (error) {
                 this.markFileFailure(file, 'writeMarkdown', error)
             }
         }
+        await this.clearRecoveryTags(recoveryCleanup)
         await this.requests_2()
     }
 

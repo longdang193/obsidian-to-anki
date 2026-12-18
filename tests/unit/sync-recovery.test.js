@@ -188,3 +188,105 @@ test('unresolved attachments do not publish notes with broken links', async (t) 
   assert.match(attempted[0], /good/);
   assert.deepEqual(Object.keys(manager.getHashes()), ['good.md']);
 });
+
+test('recovers a lost addNote response with file links off, then removes the tag after writing the ID', async (t) => {
+  const invoke = t.mock.method(anki, 'invoke', async () => []);
+  const data = await settingToData(app, {
+    ...settings, Defaults: { ...settings.Defaults, 'Add File Link': false },
+  }, { Basic: ['Front', 'Back'] });
+  const path = 'folder/My source note.md';
+  let markdown = makeBlock('A question');
+  let saved;
+  let loseResponse = true;
+  let cleanups = 0;
+  let failWrite = false;
+  const scan = () => {
+    const file = new AllFile(markdown, path, '', data, null);
+    file.scanFile();
+    const manager = new FileManager({ vault: { process: async (_, replace) => {
+      if (failWrite) throw Error('disk write failed');
+      markdown = replace(markdown);
+    } } }, data, [], {}, []);
+    manager.work_items = [{ sourceFile: { path }, ownFile: file }];
+    return { manager, file };
+  };
+  invoke.mock.mockImplementation(async (action, params) => {
+    if (action === 'findNotes') {
+      assert.equal(params.query, `tag:${saved.tags.find(tag => tag.startsWith('obstoanki_recovery_v1_'))}`);
+      return [123];
+    }
+    if (action === 'notesInfo') {
+      assert.deepEqual(params.notes, [123]);
+      return [{
+        noteId: 123, modelName: saved.modelName, tags: saved.tags,
+        fields: Object.fromEntries(Object.entries(saved.fields).map(([name, value]) => [name, { value }])),
+      }];
+    }
+    const result = simulate({ action, params }, request => {
+      if (request.action === 'addNote') {
+        if (saved) return { result: null, error: 'cannot create note because it is a duplicate' };
+        saved = request.params.note;
+        return { result: 123, error: null };
+      }
+      if (request.action === 'removeTags') {
+        cleanups++;
+        assert.match(markdown, /<!--ID: 123-->/);
+        assert.deepEqual(request.params.notes, [123]);
+        assert.match(request.params.tags, /^obstoanki_recovery_v1_[a-f0-9]{32}$/);
+      }
+    }).result;
+    if (loseResponse) { loseResponse = false; throw Error('connection lost after writing'); }
+    return result;
+  });
+  t.mock.method(console, 'error', () => {});
+  await assert.rejects(scan().manager.requests_1(), /connection lost/);
+  assert.doesNotMatch(JSON.stringify(saved), /obsidian:\/\/|My source note/);
+  assert.doesNotMatch(markdown, /ID:/);
+  failWrite = true;
+  const failed = scan();
+  await failed.manager.requests_1();
+  assert.equal(failed.file.sync_failed, true);
+  assert.equal(cleanups, 0);
+  assert.doesNotMatch(markdown, /ID:/);
+  failWrite = false;
+  const retried = scan();
+  await retried.manager.requests_1();
+  assert.equal(retried.file.sync_failed, false);
+  assert.equal(cleanups, 1);
+  assert.match(markdown, /<!--ID: 123-->/);
+});
+
+test('does not adopt untagged, ambiguous, changed or already assigned duplicates', async (t) => {
+  const invoke = t.mock.method(anki, 'invoke', async () => []);
+  const data = await settingToData(app, settings, { Basic: ['Front', 'Back'] });
+  data.EXISTING_IDS.add(123);
+  t.mock.method(console, 'error', () => {});
+  for (const mode of ['untagged', 'ambiguous Anki candidates', 'changed empty field', 'assigned', 'ambiguous Markdown blocks']) {
+    const original = [
+      makeBlock('same question'),
+      ...(mode === 'assigned' ? [makeBlock('existing question', 123)] : []),
+      ...(mode === 'ambiguous Markdown blocks' ? [makeBlock('same question')] : []),
+    ].join('\n\n');
+    const file = new AllFile(original, 'duplicates.md', '', data, null);
+    file.scanFile();
+    const manager = new FileManager({ vault: { process: async () => assert.fail('must not link a duplicate') } }, data, [], {}, []);
+    manager.work_items = [{ sourceFile: { path: file.path }, ownFile: file }];
+    const ids = mode === 'ambiguous Anki candidates' ? [123, 124] : [123];
+    const note = file.all_notes_to_add[0];
+    const fields = Object.fromEntries(Object.entries(note.fields).map(([name, value]) => [name, { value }]));
+    if (mode === 'changed empty field') fields.Back.value = 'unrelated answer';
+    invoke.mock.mockImplementation(async (action, params) => {
+      if (action === 'findNotes') return ids;
+      if (action === 'notesInfo') return ids.map(noteId => ({
+        noteId, modelName: note.modelName, fields, tags: mode === 'untagged' ? [] : [file.getRecoveryTag()],
+      }));
+      return simulate({ action, params }, request => {
+        if (request.action === 'addNote') return { result: null, error: 'duplicate' };
+        if (request.action === 'notesInfo') return { result: [], error: null };
+      }).result;
+    });
+    await manager.requests_1();
+    assert.ok(file.failed_operations.has('addNote'), mode);
+    assert.ok(file.note_ids.every(id => id === null), mode);
+  }
+});

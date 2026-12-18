@@ -256,12 +256,20 @@ abstract class AbstractFile {
             : [])
     }
 
+    getRecoveryTag(): string {
+        // Send no vault or file names to Anki when Add File Link is off.
+        const identity = JSON.stringify([this.data.vault_name, this.path, this.target_deck])
+        return `obstoanki_recovery_v1_${Md5.hashStr(identity)}`
+    }
+
     getAddNotes(): AnkiConnect.AnkiConnectRequest {
-        let actions: AnkiConnect.AnkiConnectRequest[] = []
-        for (let note of this.all_notes_to_add) {
-            actions.push(AnkiConnect.addNote(note))
-        }
-        return AnkiConnect.multi(actions)
+        if (!this.all_notes_to_add.length) return AnkiConnect.multi([])
+        // The tag is part of addNote itself: it survives a lost response and
+        // does not depend on the optional link in a rendered field.
+        const recoveryTag = this.getRecoveryTag()
+        return AnkiConnect.multi(this.all_notes_to_add.map(note =>
+            AnkiConnect.addNote({ ...note, tags: [...note.tags, recoveryTag] })
+        ))
     }
 
     getDeleteNotes(): AnkiConnect.AnkiConnectRequest {
