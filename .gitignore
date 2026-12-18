@@ -281,3 +281,6 @@ tests/test_config/*
 tests/test_vault/*
 tests/specs_gen/*
 tests/test_outputs/*
+
+# Built plugin staged by prepare-wdio.sh
+tests/defaults/test_vault/.obsidian/plugins/
