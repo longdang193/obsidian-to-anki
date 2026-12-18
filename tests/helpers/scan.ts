@@ -6,8 +6,8 @@ interface BrowserLog {
 }
 
 const START_TIMEOUT_MS = 8_000;
-// Allow AnkiConnect's 3 x 30-second request attempts plus backoffs to report
-// their own error. The enclosing Mocha test leaves room for setup/diagnostics.
+// A scan can make several bounded requests even though writes are not replayed.
+// The enclosing Mocha test leaves room for setup and failure diagnostics.
 const SCAN_TIMEOUT_MS = 100_000;
 const FAILURE = /Anki connection check failed\.|Vault scan failed;|Vault scan aborted: invalid scan directory/;
 

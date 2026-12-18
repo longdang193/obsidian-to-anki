@@ -10,63 +10,91 @@ export interface AnkiConnectRequest {
 	params: any
 }
 
-export function invoke(action: string, params={}) {
+const READ_ACTIONS = new Set(['modelNames', 'modelFieldNames', 'findNotes', 'notesInfo', 'getTags'])
+const CONNECTION_CHECK_TIMEOUT_MS = 5_000
+
+function isReadOnly(action: string, params: any): boolean {
+    if (action !== 'multi') return READ_ACTIONS.has(action)
+    return Array.isArray(params?.actions) && params.actions.every(
+        (entry: AnkiConnectRequest) => entry && isReadOnly(entry.action, entry.params)
+    )
+}
+
+export function invoke(action: string, params = {}) {
+    const canRetry = isReadOnly(action, params)
+    const payload = JSON.stringify({ action, version: 6, params })
     return new Promise((resolve, reject) => {
         let retryIndex = 0
         const send = () => {
             const xhr = new XMLHttpRequest()
             let settled = false
-            const retryOrReject = (error: Error) => {
+            const fail = (error: Error, networkError = false) => {
                 if (settled) return
                 settled = true
-                if (retryIndex < ANKI_RETRY_DELAYS_MS.length) {
-					setTimeout(send, ANKI_RETRY_DELAYS_MS[retryIndex++])
-                } else reject(error)
+                // A failed HTTP exchange does not prove a mutation was not applied.
+                if (networkError && canRetry && retryIndex < ANKI_RETRY_DELAYS_MS.length) {
+                    setTimeout(send, ANKI_RETRY_DELAYS_MS[retryIndex++])
+                } else reject(canRetry ? error : new Error(`${error.message}; write outcome is unknown`))
             }
-            xhr.timeout = ANKI_REQUEST_TIMEOUT_MS
-            xhr.addEventListener('error', () => retryOrReject(new Error(`Failed to issue AnkiConnect request: ${action}`)))
-            xhr.addEventListener('timeout', () => retryOrReject(new Error(`AnkiConnect request timed out: ${action}`)))
-            xhr.addEventListener('abort', () => retryOrReject(new Error(`AnkiConnect request aborted: ${action}`)))
+            xhr.addEventListener('error', () => fail(new Error(`Failed to issue AnkiConnect request: ${action}`), true))
+            xhr.addEventListener('timeout', () => fail(new Error(`AnkiConnect request timed out: ${action}`)))
+            xhr.addEventListener('abort', () => fail(new Error(`AnkiConnect request aborted: ${action}`)))
             xhr.addEventListener('load', () => {
                 if (settled) return
                 settled = true
                 try {
-                    const response = JSON.parse(xhr.responseText)
-                    if (Object.getOwnPropertyNames(response).length != 2) throw new Error('response has an unexpected number of fields')
-                    if (!Object.prototype.hasOwnProperty.call(response, 'error')) throw new Error('response is missing required error field')
-                    if (!Object.prototype.hasOwnProperty.call(response, 'result')) throw new Error('response is missing required result field')
-                    if (response.error) throw new Error(String(response.error))
-                    resolve(response.result)
+                    if (xhr.status < 200 || xhr.status >= 300) throw new Error(`AnkiConnect HTTP ${xhr.status}: ${action}`)
+                    resolve(parse(JSON.parse(xhr.responseText)))
                 } catch (error) {
                     reject(error)
                 }
             })
             try {
                 xhr.open('POST', 'http://127.0.0.1:' + ANKI_PORT.toString())
-                xhr.send(JSON.stringify({action, version: 6, params}))
+                xhr.timeout = action === 'modelNames' ? CONNECTION_CHECK_TIMEOUT_MS : ANKI_REQUEST_TIMEOUT_MS
+                xhr.send(payload)
             } catch (error) {
-                retryOrReject(error instanceof Error ? error : new Error(String(error)))
+                fail(error instanceof Error ? error : new Error(String(error)))
             }
         }
         send()
-    });
+    })
 }
 
-export function parse<T>(response: {error: string, result: T}): T {
-	//Helper function for parsing the result of a multi
-	if (Object.getOwnPropertyNames(response).length != 2) {
-		throw 'response has an unexpected number of fields'
-	}
-	if (!(response.hasOwnProperty('error'))) {
-		throw 'response is missing required error field'
-	}
-	if (!(response.hasOwnProperty('result'))) {
-		throw 'response is missing required result field';
-	}
-	if (response.error) {
-		throw response.error
-	}
-	return response.result
+interface AnkiConnectResponse {
+    error: string | null
+    result: any
+}
+
+function isResponse(value: unknown): value is AnkiConnectResponse {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+    return Object.prototype.hasOwnProperty.call(value, 'error')
+        && Object.prototype.hasOwnProperty.call(value, 'result')
+}
+
+export function parse<T>(response: unknown): T {
+    if (!isResponse(response)) throw new Error('Invalid AnkiConnect response envelope')
+    if (response.error !== null) throw new Error(String(response.error))
+    return response.result
+}
+
+function validateActionResult(request: AnkiConnectRequest, response: unknown): AnkiConnectResponse {
+    if (!isResponse(response)) return { error: `Missing or invalid response for ${request.action}`, result: null }
+    if (response.error !== null || request.action !== 'multi') return response
+    if (!Array.isArray(response.result) || response.result.length !== request.params.actions.length) {
+        return { error: 'AnkiConnect returned incomplete or extra results for a multi request', result: null }
+    }
+    return {
+        error: null,
+        result: request.params.actions.map(
+            (action: AnkiConnectRequest, index: number) => validateActionResult(action, response.result[index])
+        ),
+    }
+}
+
+export function validateMultiResults(actions: AnkiConnectRequest[], results: unknown): AnkiConnectResponse[] {
+    const wrapper = validateActionResult(multi(actions), { error: null, result: results })
+    return parse(wrapper)
 }
 
 // All the rest of these functions only return request objects as opposed to actually carrying out the action. For efficiency!
