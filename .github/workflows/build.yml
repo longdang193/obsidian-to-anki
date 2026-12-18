@@ -16,7 +16,7 @@ jobs:
 
     strategy:
       matrix:
-        node-version: [18.x]
+        node-version: [24.x]
         install-exact: [1, 0] 
 
     steps:
@@ -25,15 +25,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
-      # obsidian package often fails integrity checks since its a tarball, hence will get the get the tarball -> npm will cache it -> npm ci will test integrity of that cache vs package-lock.json 
-      # https://github.com/ShootingKing-AM/Obsidian_to_Anki/pull/122
-      # Installing exact tree would be used in CI/CD to exactly reproduce tests
       - name: Node install exact tree
         if: matrix.install-exact == 1
-        run: |
-          npm install obsidian 
-          npm ci
-        
+        run: npm ci
+
       # Install latest tree would be usually done by devs/who locally build the plugin
       - name: Node install latest tree
         if: matrix.install-exact == 0
@@ -42,7 +37,9 @@ jobs:
           npm install
 
       - run: npm run build --if-present
-      # - run: npm test
+      - name: Run unit tests (locked dependencies)
+        if: matrix.install-exact == 1
+        run: npm run test:unit
       
       - name: Package
         run: |
@@ -51,8 +48,8 @@ jobs:
           zip -r ${{ env.PLUGIN_NAME }}.zip ${{ env.PLUGIN_NAME }}
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ env.PLUGIN_NAME }}
+          name: ${{ env.PLUGIN_NAME }}-node-${{ matrix.node-version }}-exact-${{ matrix.install-exact }}
           path: |
             ${{ env.PLUGIN_NAME }}.zip

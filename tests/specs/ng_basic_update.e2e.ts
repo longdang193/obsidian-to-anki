@@ -1,6 +1,8 @@
 
 import { readFileSync } from 'fs';
 import { browser } from '@wdio/globals';
+import { scanVaultAndWait } from '../helpers/scan';
+import { finishFixture, resetPluginSettings } from '../helpers/fixtures';
 
 const fse = require('fs-extra');
 const path = require('path');
@@ -18,18 +20,7 @@ function delay(ms: number) {
 }
 
 async function syncObsidianAnki() {
-    const SyncButton = await $('aria/Obsidian_to_Anki - Scan Vault')
-    await expect(SyncButton).toExist()
-    await $(SyncButton).click()
-
-    let logs: Array<Object> = [];
-    do
-    {
-        logs = logs.concat( await browser.getLogs('browser'));
-        console.log(logs);
-        await delay(100);
-    }
-    while (!logs.find( e => (e['message'] as string).includes('All done!') ));
+    const logs = await scanVaultAndWait(`logs/${test_name}`);
 
     let warningsLogs = logs.filter( e => { return e['level'] == 'WARNING' });
     let errorLogs = logs.filter( e => { return e['level'] == 'ERROR' || e['level'] == 'SEVERE' });
@@ -52,6 +43,13 @@ async function syncObsidianAnki() {
 }
 
 describe(test_name_fmt, () => {
+    let closed = false;
+    after(async () => {
+        await finishFixture(async () => {
+            if (!closed) await browser.closeWindow();
+        });
+        await delay(5000); // Allow the launcher to export and release the fixture.
+    });
     // before(async () => {
     //     // Clean Worker's Anki and Obs
     //     // ReInit Worker Anki and Obs
@@ -96,6 +94,7 @@ describe(test_name_fmt, () => {
                 await delay(100);
             }
 
+            resetPluginSettings();
             fse.copySync(`tests/defaults/test_vault`, `tests/test_vault`, { overwrite: true });
             if (fse.pathExistsSync('tests/test_vault'))
                 console.log('Copied default Test_vault.');
@@ -157,38 +156,6 @@ describe(test_name_fmt, () => {
         await delay(100);        
         
         await browser.saveScreenshot(`logs/${test_name}/Obsidian PreTest.png`)
-        // const SyncButton = await $('aria/Obsidian_to_Anki - Scan Vault')
-        // await expect(SyncButton).toExist()
-        // await $(SyncButton).click()
-
-        // let logs: Array<Object> = [];
-        // do
-        // {
-        //     logs = logs.concat( await browser.getLogs('browser'));
-        //     console.log(logs);
-        //     await delay(100);
-        // }
-        // while (!logs.find( e => (e['message'] as string).includes('All done!') ));
-
-        // let warningsLogs = logs.filter( e => { return e['level'] == 'WARNING' });
-        // let errorLogs = logs.filter( e => { return e['level'] == 'ERROR' || e['level'] == 'SEVERE' });
-
-        // if (warningsLogs.length > 0 ) 
-        // {
-        //     console.warn(`${FgYellow}Warnings: `)
-        //     console.warn(warningsLogs);
-        //     console.warn(Reset)
-        // }
-        // if (errorLogs.length > 0 ) 
-        // {
-        //     console.error(`${FgRed}Errors: `);
-        //     console.error(errorLogs);
-        //     console.error(Reset)
-        // }
-
-        // // await delay(500);
-        // console.log(logs);
-        // console.log('Synced Obsidian and Anki ... Existing Obisdian');
         await syncObsidianAnki();        
         await browser.saveScreenshot(`logs/${test_name}/Obsidian PostTest.png`)
         
@@ -234,6 +201,7 @@ describe(test_name_fmt, () => {
         // await browser.debug();
         console.log('Synced Obsidian and Anki ... Existing Obisdian');
         await browser.closeWindow();
+        closed = true;
         
         await delay(3000); // esp for PostTest ss of Anki and wait for obsidian teardown
         
@@ -251,11 +219,6 @@ describe(test_name_fmt, () => {
             console.error( "We've thrown! Whoops!", e );
         }
 
-        fse.writeFile('tests/test_vault/unlock', 'meow', (err) => {
-            if (err)
-                console.log('reset_perms file could not be created. Err: ', err);
-        });
-        await delay(5000); // >3000ms req; the last test of this spec, wait for anki and obsidian to close properly
     })
 })
 

@@ -1,4 +1,4 @@
-import { Notice, Plugin, addIcon, TFile, TFolder } from 'obsidian'
+import { Notice, Plugin, addIcon, TAbstractFile, TFile, TFolder } from 'obsidian'
 import * as AnkiConnect from './src/anki'
 import { PluginSettings, ParsedSettings } from './src/interfaces/settings-interface'
 import { DEFAULT_IGNORED_FILE_GLOBS, SettingsTab } from './src/settings'
@@ -33,7 +33,7 @@ function mapModelFieldResponses(
 
 export default class MyPlugin extends Plugin {
 
-	settings: PluginSettings
+	declare settings: PluginSettings
 	note_types: Array<string>
 	fields_dict: Record<string, string[]>
 	added_media: Array<string | AddedMediaRecord>
@@ -44,7 +44,7 @@ export default class MyPlugin extends Plugin {
 	scan_requested: boolean = false
 	schedule_id: number | null = null
 
-	async getDefaultSettings(loadFromAnki: boolean = true): Promise<PluginSettings> {
+	getDefaultSettings(): PluginSettings {
 		let settings: PluginSettings = {
 			CUSTOM_REGEXPS: {},
 			FILE_LINK_FIELDS: {},
@@ -75,26 +75,32 @@ export default class MyPlugin extends Plugin {
 			},
 			IGNORED_FILE_GLOBS: DEFAULT_IGNORED_FILE_GLOBS,
 		}
-		if (!loadFromAnki) return settings
-		/*Making settings from scratch, so need note types*/
-		this.note_types = await AnkiConnect.invoke('modelNames') as Array<string>
-		this.fields_dict = await this.generateFieldsDict(this.note_types)
-		for (let note_type of this.note_types) {
-			settings["CUSTOM_REGEXPS"][note_type] = ""
-			const field_names = this.fields_dict[note_type]
-			settings["FILE_LINK_FIELDS"][note_type] = field_names[0]
-		}
 		return settings
 	}
 
 	async generateFieldsDict(noteTypes: string[] = this.note_types): Promise<Record<string, string[]>> {
+		if (!noteTypes.length) return {}
 		const actions = buildModelFieldRequests(noteTypes)
 		const responses = await AnkiConnect.invoke('multi', { actions }) as Array<{ error: string | null, result: string[] }>
 		return mapModelFieldResponses(noteTypes, responses)
 	}
 
+	private async refreshAnkiModels(models: string[]): Promise<boolean> {
+		const fields = await this.generateFieldsDict(models)
+		const changed = stableSerialize(fields) !== stableSerialize(this.fields_dict)
+		this.fields_dict = fields
+		this.note_types = models
+		this.regenerateSettingsRegexps()
+		for (const model of models) {
+			if (fields[model]?.length && !this.settings.FILE_LINK_FIELDS[model]) {
+				this.settings.FILE_LINK_FIELDS[model] = fields[model][0]
+			}
+		}
+		return changed
+	}
+
 	async saveDefault(): Promise<void> {
-		const default_sets = await this.getDefaultSettings(false)
+		const default_sets = this.getDefaultSettings()
 		await this.saveData(
 			{
 				schema_version: PERSISTED_STATE_VERSION,
@@ -110,13 +116,7 @@ export default class MyPlugin extends Plugin {
 	async loadPersistedState() {
 		const normalized = normalizePersistedState(await this.loadData())
 		if (normalized.settings === null) {
-			const settings = await this.getDefaultSettings(false)
-			try {
-				Object.assign(settings, await this.getDefaultSettings())
-			} catch (error) {
-				console.warn("Couldn't connect to Anki while generating defaults; starting with offline defaults.", error)
-			}
-			return { ...normalized, settings, fields_dict: this.fields_dict || {}, needs_save: true }
+			return { ...normalized, settings: this.getDefaultSettings(), needs_save: true }
 		}
 		return normalized
 	}
@@ -167,30 +167,19 @@ export default class MyPlugin extends Plugin {
 		}
 	}
 
-	/**
-	 * Recursively traverse a TFolder and return all TFiles.
-	 * @param tfolder - The TFolder to start the traversal from.
-	 * @returns An array of TFiles found within the folder and its subfolders.
-	 */
-	getAllTFilesInFolder(tfolder) {
-		const allTFiles = [];
-		// Check if the provided object is a TFolder
-		if (!(tfolder instanceof TFolder)) {
-			return allTFiles;
-		}
-		// Iterate through the contents of the folder
-		tfolder.children.forEach((child) => {
-			// If it's a TFile, add it to the result
-			if (child instanceof TFile && isMarkdownFile(child)) {
-				allTFiles.push(child);
-			} else if (child instanceof TFolder) {
-				// If it's a TFolder, recursively call the function on it
-				const filesInSubfolder = this.getAllTFilesInFolder(child);
-				allTFiles.push(...filesInSubfolder);
+	getAllTFilesInFolder(folder: TFolder): TFile[] {
+		const files: TFile[] = []
+		const stack: TAbstractFile[] = [folder]
+		while (stack.length) {
+			const current = stack.pop()
+			if (current instanceof TFile && isMarkdownFile(current)) files.push(current)
+			else if (current instanceof TFolder) {
+				for (let index = current.children.length - 1; index >= 0; index--) {
+					stack.push(current.children[index])
+				}
 			}
-			// Ignore other types of files or objects
-		});
-		return allTFiles;
+		}
+		return files
 	}
 
 	async scanVault() {
@@ -222,8 +211,16 @@ export default class MyPlugin extends Plugin {
 	async scanVaultOnce() {
 		new Notice('Scanning vault, check console for details...');
 		console.info("Checking connection to Anki...")
+		let modelsChanged = false
 		try {
-			await AnkiConnect.invoke('modelNames')
+			const models = await AnkiConnect.invoke('modelNames')
+			if (!Array.isArray(models) || !models.every(model => typeof model === 'string')) {
+				throw new Error('AnkiConnect returned invalid model names.')
+			}
+			const savedModels = Object.keys(this.fields_dict)
+			if (models.length && (models.length !== savedModels.length || models.some(model => !this.fields_dict[model]?.length))) {
+				modelsChanged = await this.refreshAnkiModels(models)
+			}
 		}
 		catch(e) {
 			console.error("Anki connection check failed.", e)
@@ -234,15 +231,17 @@ export default class MyPlugin extends Plugin {
 		new Notice("Successfully connected to Anki! This could take a few minutes - please don't close Anki until the plugin is finished")
 		const data: ParsedSettings = await settingToData(this.app, this.settings, this.fields_dict)
 		data.plugin_managed_tags = this.plugin_managed_tags || []
-		const scanDir = this.app.vault.getAbstractFileByPath(this.settings.Defaults["Scan Directory"])
-		let manager = null;
-		if (scanDir !== null) {
-			let markdownFiles = [];
+		const scanPath = this.settings.Defaults["Scan Directory"]
+		let manager: FileManager
+		if (scanPath) {
+			const scanDir = this.app.vault.getAbstractFileByPath(scanPath)
+			let markdownFiles: TFile[]
 			if (scanDir instanceof TFolder) {
 				console.info("Using custom scan directory: " + scanDir.path)
 				markdownFiles = this.getAllTFilesInFolder(scanDir);
 			} else {
-				new Notice("Error: incorrect path for scan directory " + this.settings.Defaults["Scan Directory"])
+				console.error("Vault scan aborted: invalid scan directory", scanPath)
+				new Notice("Error: incorrect path for scan directory " + scanPath)
 				return
 			}
 			manager = new FileManager(this.app, data, markdownFiles, this.file_hashes, this.added_media)
@@ -252,14 +251,14 @@ export default class MyPlugin extends Plugin {
 		
 		await manager.initialiseFiles()
 		await manager.requests_1()
-		this.added_media = manager.getAddedMedia()
-		this.plugin_managed_tags = manager.getManagedTags()
 		const hashes = manager.getHashes()
-		for (let key in hashes) {
-			this.file_hashes[key] = hashes[key]
+		if (modelsChanged || Object.keys(hashes).length || manager.work_items.length) {
+			this.added_media = manager.getAddedMedia()
+			this.plugin_managed_tags = manager.getManagedTags()
+			Object.assign(this.file_hashes, hashes)
+			await this.saveAllData()
 		}
-		new Notice("All done! Saving file hashes and added media now...")
-		await this.saveAllData()
+		new Notice("Vault scan finished. Check the console for any sync errors.")
 		console.info("Vault sync completed.")
 	}
 
@@ -269,13 +268,16 @@ export default class MyPlugin extends Plugin {
 			this.schedule_id = null
 		}
 		const minutes = Number(this.settings?.Defaults?.["Scheduling Interval"] || 0)
-		if (minutes > 0) {
-			this.schedule_id = window.setInterval(() => this.runScheduledScan(), minutes * 60 * 1000)
+		const delay = minutes * 60_000
+		if (Number.isFinite(delay) && delay >= 1 && delay <= 2_147_483_647) {
+			this.schedule_id = window.setInterval(() => this.runScheduledScan(), delay)
 			this.registerInterval(this.schedule_id)
 		}
 	}
 
 	async runScheduledScan() {
+		// Timer ticks should not keep a long-running scan in a permanent rerun loop.
+		if (this.scan_promise) return
 		try {
 			await this.scanVault()
 		} catch (error) {
@@ -303,33 +305,15 @@ export default class MyPlugin extends Plugin {
 			return
 		}
 
-		let note_types_from_anki: string[] | null = null
+		this.note_types = Object.keys(this.settings.CUSTOM_REGEXPS)
+		let modelsChanged = false
 		try {
-			note_types_from_anki = await AnkiConnect.invoke('modelNames') as string[]
+			const models = await AnkiConnect.invoke('modelNames')
+			if (Array.isArray(models) && models.length && models.every(model => typeof model === 'string')) {
+				modelsChanged = await this.refreshAnkiModels(models)
+			}
 		} catch (error) {
-			console.warn("Couldn't fetch model names from Anki on load, using saved settings.", error)
-		}
-		this.note_types = note_types_from_anki?.length ? note_types_from_anki : Object.keys(this.settings.CUSTOM_REGEXPS)
-		this.regenerateSettingsRegexps()
-		if (Object.keys(this.fields_dict).length == 0) {
-			if (note_types_from_anki?.length) {
-				try {
-					this.fields_dict = await this.generateFieldsDict(this.note_types)
-				} catch (error) {
-					console.warn("Couldn't connect to Anki to generate fields dictionary; keeping saved settings.", error)
-					this.fields_dict = {}
-				}
-			}
-		}
-		if (note_types_from_anki?.length) {
-			try {
-				const refreshed = await this.generateFieldsDict(this.note_types)
-				const changed = persisted_state.needs_save || stableSerialize(refreshed) !== stableSerialize(this.fields_dict)
-				this.fields_dict = refreshed
-				if (changed) await this.saveAllData()
-			} catch (error) {
-				console.warn("Couldn't refresh Anki fields dictionary on load; using saved fields.", error)
-			}
+			console.warn("Couldn't refresh Anki models on load; using saved fields.", error)
 		}
 
 		this.addSettingTab(new SettingsTab(this.app, this));
@@ -346,7 +330,7 @@ export default class MyPlugin extends Plugin {
 			 }
 		})
 		this.configureSchedule()
-		if (persisted_state.needs_save) await this.saveAllData()
+		if (modelsChanged || persisted_state.needs_save) await this.saveAllData()
 	}
 
 	async onunload() {

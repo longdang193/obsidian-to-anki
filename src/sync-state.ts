@@ -62,7 +62,7 @@ export function shouldScanFile(
 		return true
 	}
 	const cached = fileHashes[filePath]
-	if (typeof cached === 'string') {
+	if (!cached || typeof cached !== 'object') {
 		return true
 	}
 	return currentHash !== cached.content_hash || fingerprint !== cached.fingerprint
