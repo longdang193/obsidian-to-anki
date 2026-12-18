@@ -13,12 +13,15 @@ on:
     types: [ok-to-test-command]
 
 permissions:
+  contents: read
+  packages: read
   checks: write
   pull-requests: write
 
 jobs:
   checkout-trusted:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - name: Branch based PR checkout
@@ -30,11 +33,37 @@ jobs:
       - run: npm ci
       - run: npm run build --if-present
       
-      - name: Run Tests
-        run: | 
-          # npm run test
-          sudo npm run test-wdio
-          sudo npm run test-py
+      - name: Build E2E image with authenticated registry access
+        timeout-minutes: 15
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          export DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset GHCR_TOKEN
+          for delay in 0 15 45; do
+            sleep "$delay"
+            if docker pull ghcr.io/linuxserver/baseimage-rdesktop-web:focal-1.2.0-ls101; then
+              docker build -t anki-obsidian .
+              exit
+            fi
+          done
+          exit 1
+
+      - name: Run desktop tests
+        run: |
+          npm run prep-wdio
+          sudo env "PATH=$PATH" ./node_modules/.bin/wdio run ./wdio.conf.ts
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Check exported Anki collections
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" tests/test_outputs logs
+          npm run test-py
       
       - name: Set output perms
         if: always()
@@ -56,7 +85,7 @@ jobs:
 
       - name: Publish Test Results in Comment
         uses: EnricoMi/publish-unit-test-result-action@v2
-        # if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && always()
+        # if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && always() && hashFiles('comment.md') != ''
         if: always()
 
         with:
@@ -78,10 +107,10 @@ jobs:
         with:
           node-version: 16
       - uses: iterative/setup-cml@v1
-        if: always()
+        if: always() && hashFiles('logs/**/*.png') != ''
       
       - name: Publish Screenshots - Find Comment
-        if: always()
+        if: always() && hashFiles('logs/**/*.png') != ''
         uses: peter-evans/find-comment@v3
         id: fc
         with:
@@ -91,13 +120,14 @@ jobs:
           comment-author: 'github-actions[bot]'
       
       - name: Publish Screenshots - build comment
-        if: always()
+        if: always() && hashFiles('logs/**/*.png') != ''
         env:
           REPO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
         shell: bash
         run: |
+          shopt -s nullglob
           echo "# 📷 Screenshots of tests:" >> comment.md
           echo "" >> comment.md
 
@@ -170,7 +200,7 @@ jobs:
           echo "###### For commit $sha" >> comment.md
       
       - name: Publish Screehnshots - Update or Create Comment
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && always()
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && always() && hashFiles('comment.md') != ''
         uses: peter-evans/create-or-update-comment@v4
         with:
           comment-id: ${{ steps.fc.outputs.comment-id }}
@@ -201,7 +231,10 @@ jobs:
 
   checkout-signed:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
+      contents: read
+      packages: read
       pull-requests: write
       checks: write
     if: |
@@ -239,11 +272,37 @@ jobs:
       - run: npm run build --if-present
       # - run: npm test
       
-      - name: Run Tests
-        run: | 
-          # npm run test
-          sudo npm run test-wdio
-          sudo npm run test-py
+      - name: Build E2E image with authenticated registry access
+        timeout-minutes: 15
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          export DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset GHCR_TOKEN
+          for delay in 0 15 45; do
+            sleep "$delay"
+            if docker pull ghcr.io/linuxserver/baseimage-rdesktop-web:focal-1.2.0-ls101; then
+              docker build -t anki-obsidian .
+              exit
+            fi
+          done
+          exit 1
+
+      - name: Run desktop tests
+        run: |
+          npm run prep-wdio
+          sudo env "PATH=$PATH" ./node_modules/.bin/wdio run ./wdio.conf.ts
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Check exported Anki collections
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" tests/test_outputs logs
+          npm run test-py
       
       - name: Set output perms
         if: always()
@@ -284,10 +343,10 @@ jobs:
       #     reporter: jest-junit
       
       - uses: iterative/setup-cml@v1
-        if: always()
+        if: always() && hashFiles('logs/**/*.png') != ''
       
       - name: Publish Screenshots - Find Comment
-        if: always()
+        if: always() && hashFiles('logs/**/*.png') != ''
         uses: peter-evans/find-comment@v3
         id: fc
         with:
@@ -297,13 +356,14 @@ jobs:
           comment-author: 'github-actions[bot]'
       
       - name: Publish Screenshots - build comment
-        if: always()
+        if: always() && hashFiles('logs/**/*.png') != ''
         env:
           REPO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
         shell: bash
         run: |
+          shopt -s nullglob
           echo "# 📷 Screenshots of tests:" >> comment.md
           echo "" >> comment.md
 
@@ -369,7 +429,7 @@ jobs:
           echo "###### For commit $sha" >> comment.md
       
       - name: Publish Screehnshots - Update or Create Comment
-        if: always()
+        if: always() && hashFiles('comment.md') != ''
         uses: peter-evans/create-or-update-comment@v4
         with:
           comment-id: ${{ steps.fc.outputs.comment-id }}
