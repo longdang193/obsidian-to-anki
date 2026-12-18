@@ -10,6 +10,7 @@ import { FileHashRecord, actionHasFailure, buildNonEmptyMultiActions, isMarkdown
 interface WorkItem {
     sourceFile: TFile
     ownFile: AllFile
+    mediaChanged: boolean
 }
 
 interface AddedMediaRecord {
@@ -75,6 +76,7 @@ export class FileManager {
     added_media_records: Map<string, AddedMediaRecord>
     pending_media_actions: Array<{ workItem: WorkItem, record: AddedMediaRecord }>
     work_items: WorkItem[]
+    unchanged_hashes: Record<string, FileHashRecord> = Object.create(null)
     managed_tags_set: Set<string>
 
     constructor(app: App, data:ParsedSettings, files: TFile[], file_hashes: Record<string, string | FileHashRecord>, added_media: Array<string | AddedMediaRecord>) {
@@ -153,11 +155,13 @@ export class FileManager {
 
     async genAllFiles() {
         this.work_items = []
+        this.unchanged_hashes = Object.create(null)
         for (let file of this.files) {
             const cached = this.file_hashes[file.path]
-            const mediaChanged = typeof cached === 'object' && shouldRescanMediaDependencies(cached.media_dependencies, path => this.app.vault.getAbstractFileByPath(path) as any)
-            if (typeof cached === 'object' && file.stat && !mediaChanged && cached.fingerprint === this.data.cache_fingerprint && cached.mtime === file.stat.mtime && cached.size === file.stat.size) continue
+            const mediaChanged = Boolean(cached && typeof cached === 'object' && shouldRescanMediaDependencies(cached.media_dependencies, path => this.app.vault.getAbstractFileByPath(path) as any))
+            if (cached && typeof cached === 'object' && file.stat && !mediaChanged && cached.fingerprint === this.data.cache_fingerprint && cached.mtime === file.stat.mtime && cached.size === file.stat.size) continue
             try {
+                const stat = file.stat ? { ...file.stat } : undefined
                 const content: string = await this.app.vault.read(file)
                 const cache: CachedMetadata = this.app.metadataCache.getCache(file.path)
                 const file_data = this.dataToFileData(file)
@@ -165,8 +169,8 @@ export class FileManager {
                     const mediaFile = this.app.metadataCache.getFirstLinkpathDest(mediaPath, file.path)
                     return mediaDestinationName(mediaFile?.path || mediaPath)
                 }
-                const ownFile = new AllFile(content, file.path, this.data.add_file_link ? this.getUrl(file) : "", file_data, cache, file.stat, mediaNameForPath)
-                this.work_items.push({ sourceFile: file, ownFile })
+                const ownFile = new AllFile(content, file.path, this.data.add_file_link ? this.getUrl(file) : "", file_data, cache, stat, mediaNameForPath)
+                this.work_items.push({ sourceFile: file, ownFile, mediaChanged })
             } catch (error) {
                 console.error(`Failed to read ${file.path}; leaving it retryable.`, error)
             }
@@ -177,19 +181,32 @@ export class FileManager {
 
     async initialiseFiles() {
         await this.genAllFiles()
-        const changed: WorkItem[] = []
-        for (const workItem of this.work_items) {
-            const file = workItem.ownFile
+        const candidates = this.work_items.filter(({ ownFile: file, mediaChanged }) => {
+            if (mediaChanged || shouldScanFile(file.path, file.getHash(), this.file_hashes, this.data.cache_fingerprint)) return true
             const cached = this.file_hashes[file.path]
-            if (shouldScanFile(file.path, file.getHash(), this.file_hashes, this.data.cache_fingerprint)
-                || (typeof cached === 'object' && shouldRescanMediaDependencies(cached.media_dependencies, path => this.app.vault.getAbstractFileByPath(path) as any))) {
-                console.info("Scanning ", file.path, "as it's changed or new.")
-                try {
-                    file.scanFile()
-                    changed.push(workItem)
-                } catch (error) {
-                    console.error(`Failed to parse ${file.path}; leaving it retryable.`, error)
-                }
+            if (cached && typeof cached === 'object' && file.stat) {
+                this.unchanged_hashes[file.path] = { ...cached, mtime: file.stat.mtime, size: file.stat.size }
+            }
+            return false
+        })
+        if (candidates.length) {
+            // Validate before the parser uses this set to decide an existing ID is stale.
+            const ids = await AnkiConnect.invoke('findNotes', { query: '' })
+            if (!Array.isArray(ids) || !ids.every(id => Number.isSafeInteger(id) && id > 0)) {
+                throw new Error('AnkiConnect returned invalid note IDs; no notes were changed.')
+            }
+            const existingIds = new Set<number>(ids)
+            for (const { ownFile } of candidates) ownFile.data.EXISTING_IDS = existingIds
+        }
+        const changed: WorkItem[] = []
+        for (const workItem of candidates) {
+            const file = workItem.ownFile
+            console.info("Scanning ", file.path, "as it's changed or new.")
+            try {
+                file.scanFile()
+                changed.push(workItem)
+            } catch (error) {
+                console.error(`Failed to parse ${file.path}; leaving it retryable.`, error)
             }
         }
         this.work_items = changed
@@ -393,7 +410,7 @@ export class FileManager {
     }
 
     getHashes(): Record<string, FileHashRecord> {
-        const result: Record<string, FileHashRecord> = {}
+        const result: Record<string, FileHashRecord> = { ...this.unchanged_hashes }
         for (const item of this.work_items) {
             const file = item.ownFile
             if (file.sync_failed) continue
