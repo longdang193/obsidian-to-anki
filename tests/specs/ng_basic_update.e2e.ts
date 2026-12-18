@@ -1,6 +1,7 @@
 
 import { readFileSync } from 'fs';
 import { browser } from '@wdio/globals';
+import { scanVaultAndWait } from '../helpers/scan';
 
 const fse = require('fs-extra');
 const path = require('path');
@@ -18,18 +19,7 @@ function delay(ms: number) {
 }
 
 async function syncObsidianAnki() {
-    const SyncButton = await $('aria/Obsidian_to_Anki - Scan Vault')
-    await expect(SyncButton).toExist()
-    await $(SyncButton).click()
-
-    let logs: Array<Object> = [];
-    do
-    {
-        logs = logs.concat( await browser.getLogs('browser'));
-        console.log(logs);
-        await delay(100);
-    }
-    while (!logs.find( e => (e['message'] as string).includes('All done!') ));
+    const logs = await scanVaultAndWait();
 
     let warningsLogs = logs.filter( e => { return e['level'] == 'WARNING' });
     let errorLogs = logs.filter( e => { return e['level'] == 'ERROR' || e['level'] == 'SEVERE' });
@@ -157,38 +147,6 @@ describe(test_name_fmt, () => {
         await delay(100);        
         
         await browser.saveScreenshot(`logs/${test_name}/Obsidian PreTest.png`)
-        // const SyncButton = await $('aria/Obsidian_to_Anki - Scan Vault')
-        // await expect(SyncButton).toExist()
-        // await $(SyncButton).click()
-
-        // let logs: Array<Object> = [];
-        // do
-        // {
-        //     logs = logs.concat( await browser.getLogs('browser'));
-        //     console.log(logs);
-        //     await delay(100);
-        // }
-        // while (!logs.find( e => (e['message'] as string).includes('All done!') ));
-
-        // let warningsLogs = logs.filter( e => { return e['level'] == 'WARNING' });
-        // let errorLogs = logs.filter( e => { return e['level'] == 'ERROR' || e['level'] == 'SEVERE' });
-
-        // if (warningsLogs.length > 0 ) 
-        // {
-        //     console.warn(`${FgYellow}Warnings: `)
-        //     console.warn(warningsLogs);
-        //     console.warn(Reset)
-        // }
-        // if (errorLogs.length > 0 ) 
-        // {
-        //     console.error(`${FgRed}Errors: `);
-        //     console.error(errorLogs);
-        //     console.error(Reset)
-        // }
-
-        // // await delay(500);
-        // console.log(logs);
-        // console.log('Synced Obsidian and Anki ... Existing Obisdian');
         await syncObsidianAnki();        
         await browser.saveScreenshot(`logs/${test_name}/Obsidian PostTest.png`)
         
