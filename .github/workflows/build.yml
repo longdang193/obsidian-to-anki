@@ -25,15 +25,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
-      # obsidian package often fails integrity checks since its a tarball, hence will get the get the tarball -> npm will cache it -> npm ci will test integrity of that cache vs package-lock.json 
-      # https://github.com/ShootingKing-AM/Obsidian_to_Anki/pull/122
-      # Installing exact tree would be used in CI/CD to exactly reproduce tests
       - name: Node install exact tree
         if: matrix.install-exact == 1
-        run: |
-          npm install obsidian 
-          npm ci
-        
+        run: npm ci
+
       # Install latest tree would be usually done by devs/who locally build the plugin
       - name: Node install latest tree
         if: matrix.install-exact == 0

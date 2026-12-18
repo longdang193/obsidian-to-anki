@@ -27,9 +27,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_V }}
-      - run: |
-          npm install obsidian 
-          npm ci
+      - run: npm ci
       - run: npm run build --if-present
       
       - name: Run Tests
@@ -237,9 +235,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_V }}
-      - run: |
-          npm install obsidian 
-          npm ci
+      - run: npm ci
       - run: npm run build --if-present
       # - run: npm test
       
