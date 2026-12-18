@@ -117,8 +117,10 @@ test('a missing custom scan folder never falls back to the full vault', async (t
   plugin.fields_dict = { Basic: ['Front'] };
   t.mock.method(plugin.app.vault, 'getMarkdownFiles', () => { assert.fail('must not enumerate the vault'); });
   const save = t.mock.method(plugin, 'saveAllData');
+  const error = t.mock.method(console, 'error', () => {});
   await plugin.scanVaultOnce();
   assert.equal(save.mock.callCount(), 0);
+  assert.deepEqual(error.mock.calls[0].arguments, ['Vault scan aborted: invalid scan directory', 'moved/subfolder']);
 });
 
 test('unchanged vaults skip collection lookup, and a touch only updates cache metadata', async (t) => {
@@ -200,4 +202,38 @@ test('fresh plugin startup requests model metadata and saves initialized state o
   assert.deepEqual(plugin.fields_dict, { Basic: ['Front', 'Back'] });
   assert.equal(plugin.settings.FILE_LINK_FIELDS.Basic, 'Front');
   assert.equal(save.mock.callCount(), 1);
+});
+
+test('resets inherited plugin settings but preserves the rest of the fixture', (t) => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { tmpdir } = require('node:os');
+  const { id } = require('../../manifest.json');
+  const { resetPluginSettings } = require('../helpers/fixtures.ts');
+  const vault = fs.mkdtempSync(path.join(tmpdir(), 'anki-scan-fixture-'));
+  t.after(() => fs.rmSync(vault, { recursive: true, force: true }));
+  const pluginDir = path.join(vault, '.obsidian', 'plugins', id);
+  fs.mkdirSync(pluginDir, { recursive: true });
+  const settings = path.join(pluginDir, 'data.json');
+  const bundle = path.join(pluginDir, 'main.js');
+  const folderScanConfig = path.join(
+    __dirname, '../defaults/test_vault_suites/folder_scan/.obsidian/plugins', id, 'data.json'
+  );
+  fs.copyFileSync(folderScanConfig, settings);
+  fs.writeFileSync(bundle, 'plugin bundle');
+  resetPluginSettings(vault);
+  assert.ok(!fs.existsSync(settings));
+  assert.equal(fs.readFileSync(bundle, 'utf8'), 'plugin bundle');
+  resetPluginSettings(vault); // A clean fixture is not an error.
+});
+
+test('releases the fixture even if closing Obsidian fails', async (t) => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { tmpdir } = require('node:os');
+  const { finishFixture } = require('../helpers/fixtures.ts');
+  const vault = fs.mkdtempSync(path.join(tmpdir(), 'anki-scan-fixture-'));
+  t.after(() => fs.rmSync(vault, { recursive: true, force: true }));
+  await assert.rejects(finishFixture(async () => { throw new Error('browser disconnected'); }, vault), /disconnected/);
+  assert.ok(fs.existsSync(path.join(vault, 'unlock')));
 });

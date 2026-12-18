@@ -3,6 +3,7 @@
 import { glob } from "glob";
 import { browser } from '@wdio/globals';
 import { scanVaultAndWait } from '../helpers/scan';
+import { finishFixture, resetPluginSettings } from '../helpers/fixtures';
 
 const fse = require('fs-extra');
 const path = require('path');
@@ -20,6 +21,13 @@ function delay(ms: number) {
 }
 
 describe(test_name_fmt, () => {
+    let closed = false;
+    after(async () => {
+        await finishFixture(async () => {
+            if (!closed) await browser.closeWindow();
+        });
+        await delay(5000); // Allow the launcher to export and release the fixture.
+    });
 
     it('should send All-done message to console post sync', async () => {
         try {
@@ -32,6 +40,7 @@ describe(test_name_fmt, () => {
             }
             await delay(5000);
 
+            resetPluginSettings();
             fse.copySync(`tests/defaults/test_vault`, `tests/test_vault`, { overwrite: true });
             if (fse.pathExistsSync('tests/test_vault'))
                 console.log('Copied default Test_vault.');
@@ -83,7 +92,7 @@ describe(test_name_fmt, () => {
         await expect(SyncButton).toExist()
 
         await browser.saveScreenshot(`logs/${test_name}/Obsidian PreTest.png`)
-        const logs = await scanVaultAndWait();
+        const logs = await scanVaultAndWait(`logs/${test_name}`);
 
         let warningsLogs = logs.filter( e => { return e['level'] == 'WARNING' });
         let errorLogs = logs.filter( e => { return e['level'] == 'ERROR' || e['level'] == 'SEVERE' });
@@ -115,6 +124,7 @@ describe(test_name_fmt, () => {
         console.log('Synced Obsidian and Anki ... Existing Obisdian');        
         // await browser.debug(); // You can safely Pause for debugging here, else it may create unintended consequences
         await browser.closeWindow();
+        closed = true;
         await delay(1000); // esp for PostTest ss of Anki and wait for obsidian teardown
         
         try {
@@ -134,12 +144,11 @@ describe(test_name_fmt, () => {
     })
 
     it('should have Anki card IDs in Obsidian note', async () => {
-        const test_vault = path.join(__dirname,`./../test_vault/${test_name}/**/*.md`) //${test_name}
-
         const ID_REGEXP_STR = /\n?(?:<!--)?(?:ID: (\d+).*?)/g;
         const ID_REGEXP_STR_CARD = /<!-- CARD -->/g;
 
-        const files = await glob('tests/test_vault/**/*.md')
+        const files = await glob(`tests/test_vault/${test_name}/**/*.md`)
+        assert(files.length > 0, `No Markdown files found for ${test_name}`);
 
         for (const file of files)
         {
@@ -150,14 +159,9 @@ describe(test_name_fmt, () => {
 
             console.log(`Number of cards in test file ${file} are - ${number_of_cards}, number_of_test_cards - ${number_of_test_cards}`);
             
-            assert (number_of_cards == number_of_test_cards);
+            assert.strictEqual(number_of_cards, number_of_test_cards, `Unexpected card IDs in ${file}`);
         }
 
-        fse.writeFile('tests/test_vault/unlock', 'meow', (err) => {
-            if (err)
-                console.log('unlock file could not be created. Err: ', err);
-        });
-        await delay(5000); // >3000ms req; the last test of this spec, wait for anki and obsidian to close properly
     })
 })
 

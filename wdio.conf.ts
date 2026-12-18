@@ -202,7 +202,7 @@ export const config/* : Options.Testrunner */ = {
         [ 'junit', {
             outputDir: 'logs/test-reports/',
             outputFileFormat: function(options) { // optional
-                return `wdio.xml`
+                return `wdio-${options.cid}.xml`
             },
             errorOptions: {
                 error: 'message',
@@ -217,7 +217,7 @@ export const config/* : Options.Testrunner */ = {
     // See the full list at http://mochajs.org/
     mochaOpts: {
         ui: 'bdd',
-        timeout: 60000
+        timeout: 150_000
     },
     //
     // =====

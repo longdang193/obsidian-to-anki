@@ -240,7 +240,8 @@ export default class MyPlugin extends Plugin {
 				console.info("Using custom scan directory: " + scanDir.path)
 				markdownFiles = this.getAllTFilesInFolder(scanDir);
 			} else {
-				new Notice("Error: incorrect path for scan directory " + this.settings.Defaults["Scan Directory"])
+				console.error("Vault scan aborted: invalid scan directory", scanPath)
+				new Notice("Error: incorrect path for scan directory " + scanPath)
 				return
 			}
 			manager = new FileManager(this.app, data, markdownFiles, this.file_hashes, this.added_media)

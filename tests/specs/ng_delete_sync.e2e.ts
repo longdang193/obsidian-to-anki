@@ -2,6 +2,7 @@
 import { readFileSync } from 'fs';
 import { browser } from '@wdio/globals';
 import { scanVaultAndWait } from '../helpers/scan';
+import { finishFixture, resetPluginSettings } from '../helpers/fixtures';
 
 const fse = require('fs-extra');
 const path = require('path');
@@ -19,7 +20,7 @@ function delay(ms: number) {
 }
 
 async function syncObsidianAnki() {
-    const logs = await scanVaultAndWait();
+    const logs = await scanVaultAndWait(`logs/${test_name}`);
 
     let warningsLogs = logs.filter( e => { return e['level'] == 'WARNING' });
     let errorLogs = logs.filter( e => { return e['level'] == 'ERROR' || e['level'] == 'SEVERE' });
@@ -42,6 +43,13 @@ async function syncObsidianAnki() {
 }
 
 describe(test_name_fmt, () => {
+    let closed = false;
+    after(async () => {
+        await finishFixture(async () => {
+            if (!closed) await browser.closeWindow();
+        });
+        await delay(5000); // Allow the launcher to export and release the fixture.
+    });
     // before(async () => {
     //     // Clean Worker's Anki and Obs
     //     // ReInit Worker Anki and Obs
@@ -86,6 +94,7 @@ describe(test_name_fmt, () => {
                 await delay(100);
             }
 
+            resetPluginSettings();
             fse.copySync(`tests/defaults/test_vault`, `tests/test_vault`, { overwrite: true });
             if (fse.pathExistsSync('tests/test_vault'))
                 console.log('Copied default Test_vault.');
@@ -196,6 +205,7 @@ describe(test_name_fmt, () => {
 
         // await browser.debug();
         await browser.closeWindow();
+        closed = true;
         
         await delay(3000); // esp for PostTest ss of Anki and wait for obsidian teardown
 
@@ -229,12 +239,6 @@ describe(test_name_fmt, () => {
         expect(number_of_cards).toBe(0)
         expect(number_of_test_cards).toBe(1)
 
-        fse.writeFile('tests/test_vault/unlock', 'meow', (err) => {
-            if (err)
-                console.log('reset_perms file could not be created. Err: ', err);
-        });
-
-        await delay(5000); // >3000ms req; the last test of this spec, wait for anki and obsidian to close properly
     })
 })
 
