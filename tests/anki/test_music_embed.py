@@ -1,6 +1,8 @@
 
 import re
 import os
+from hashlib import md5
+from pathlib import Path
 import pytest
 from anki.errors import NotFoundError  # noqa
 from anki.collection import Collection
@@ -10,7 +12,10 @@ from anki.collection import SearchNode
 test_name = os.path.basename(__file__)[5:-3]
 col_path = 'tests/test_outputs/{}/Anki2/User 1/collection.anki2'.format(test_name)
 test_file_path = 'tests/test_outputs/{}/Obsidian/{}/{}.md'.format(test_name, test_name, test_name)
-media_file_path = 'tests/test_outputs/{}/Anki2/User 1/collection.media/test.mp3'.format(test_name)
+source_media = Path(f'tests/defaults/test_vault_suites/{test_name}/test.mp3')
+source_vault_path = f'{test_name}/{source_media.name}'
+destination_media_name = f'{md5(source_vault_path.encode(), usedforsecurity=False).hexdigest()[:8]}-{source_media.name}'
+media_file_path = Path(col_path).parent / 'collection.media' / destination_media_name
 
 @pytest.fixture()
 def col():
@@ -49,9 +54,9 @@ def test_cards_front_back_tag_type(col: Collection):
     anki_IDs = col.find_notes( col.build_search_string(SearchNode(deck='Default')) )
     
     note1 = col.get_note(anki_IDs[0])
-    assert note1.fields[0] == "This is a test with music<br />\n[sound:test.mp3]"
+    assert note1.fields[0] == f"This is a test with music<br />\n[sound:{destination_media_name}]"
     assert note1.fields[1] == "Test successful!"
-    assert col.media.have('test.mp3')
-    assert os.path.exists(media_file_path)
+    assert col.media.have(destination_media_name)
+    assert media_file_path.read_bytes() == source_media.read_bytes()
 
     assert note1.note_type()["name"] == "Basic"

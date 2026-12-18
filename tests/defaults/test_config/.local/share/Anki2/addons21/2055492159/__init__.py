@@ -799,6 +799,9 @@ class AnkiConnect:
     def addTags(self, notes, tags, add=True):
         self.startEditing()
         self.collection().tags.bulkAdd(notes, tags, add)
+        # The desktop harness terminates Anki before copying the collection.
+        # Commit completed tag operations, as addNote does for new notes.
+        self.collection().save()
         self.stopEditing()
 
 
