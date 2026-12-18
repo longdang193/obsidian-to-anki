@@ -42,7 +42,9 @@ jobs:
           npm install
 
       - run: npm run build --if-present
-      # - run: npm test
+      - name: Run unit tests (locked dependencies)
+        if: matrix.install-exact == 1
+        run: npm run test:unit
       
       - name: Package
         run: |
@@ -51,8 +53,8 @@ jobs:
           zip -r ${{ env.PLUGIN_NAME }}.zip ${{ env.PLUGIN_NAME }}
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ env.PLUGIN_NAME }}
+          name: ${{ env.PLUGIN_NAME }}-node-${{ matrix.node-version }}-exact-${{ matrix.install-exact }}
           path: |
             ${{ env.PLUGIN_NAME }}.zip
