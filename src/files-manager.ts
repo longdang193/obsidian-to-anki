@@ -18,51 +18,10 @@ interface AddedMediaRecord {
     fingerprint: string
     destination: string
 }
-interface addNoteResponse {
-    result: number,
-    error: string | null
+interface PendingMediaAction {
+    owners: WorkItem[]
+    record: AddedMediaRecord
 }
-
-interface notesInfoResponse {
-    result: Array<{
-        noteId: number,
-        modelName: string,
-        tags: string[],
-        fields: Record<string, {
-            order: number,
-            value: string
-        }>,
-        cards: number[]
-    }>,
-    error: string | null
-}
-
-interface Requests1Result {
-    0: {
-        error: string | null,
-        result: Array<{
-            result: addNoteResponse[],
-            error: string | null
-        }>
-    },
-    1: {
-        error: string | null,
-        result: notesInfoResponse[]
-    },
-    2: any,
-    3: any,
-    4: any
-
-}
-
-function difference<T>(setA: Set<T>, setB: Set<T>): Set<T> {
-    let _difference = new Set(setA)
-    for (let elem of setB) {
-        _difference.delete(elem)
-    }
-    return _difference
-}
-
 
 export class FileManager {
     app: App
@@ -73,7 +32,7 @@ export class FileManager {
     requests_1_result: any
     added_media_set: Set<string>
     added_media_records: Map<string, AddedMediaRecord>
-    pending_media_actions: Array<{ workItem: WorkItem, record: AddedMediaRecord }>
+    pending_media_actions: PendingMediaAction[]
     work_items: WorkItem[]
     managed_tags_set: Set<string>
 
@@ -160,6 +119,10 @@ export class FileManager {
             try {
                 const content: string = await this.app.vault.read(file)
                 const cache: CachedMetadata = this.app.metadataCache.getCache(file.path)
+                if (!cache) {
+                    console.warn(`Metadata is not ready for ${file.path}; leaving it retryable.`)
+                    continue
+                }
                 const file_data = this.dataToFileData(file)
                 const mediaNameForPath = (mediaPath: string) => {
                     const mediaFile = this.app.metadataCache.getFirstLinkpathDest(mediaPath, file.path)
@@ -235,41 +198,62 @@ export class FileManager {
         const groups = new Map<string, { position: number, owners: any[] }>()
         const items = this.work_items
         this.pending_media_actions = []
+        const mediaActions: AnkiConnect.AnkiConnectRequest[] = []
+        const pendingByKey = new Map<string, PendingMediaAction>()
+        for (const workItem of items) {
+            for (const mediaLink of workItem.ownFile.formatter.detectedMedia) {
+                const dataFile = this.app.metadataCache.getFirstLinkpathDest(mediaLink, workItem.ownFile.path)
+                if (!dataFile) {
+                    this.markFileFailure(workItem.ownFile, 'storeMediaFile', `Cannot locate ${mediaLink}`)
+                    continue
+                }
+                const key = mediaCacheKey(dataFile.path, dataFile.stat)
+                if (this.added_media_set.has(key)) continue
+                const pending = pendingByKey.get(key)
+                if (pending) {
+                    pending.owners.push(workItem)
+                    continue
+                }
+                const destination = mediaDestinationName(dataFile.path)
+                const record = { key, source_path: dataFile.path, fingerprint: key, destination }
+                const adapter = this.app.vault.adapter as FileSystemAdapter
+                if (typeof adapter.getFullPath !== 'function') {
+                    this.markFileFailure(workItem.ownFile, 'storeMediaFile', 'Media uploads require a desktop vault adapter')
+                    continue
+                }
+                const upload = { owners: [workItem], record }
+                pendingByKey.set(key, upload)
+                this.pending_media_actions.push(upload)
+                mediaActions.push(AnkiConnect.storeMediaFileByPath(destination, adapter.getFullPath(dataFile.path)))
+            }
+        }
+        // Do not write notes already known to reference unresolved local media.
+        const ready = items.filter(item => !item.ownFile.sync_failed)
         const group = (operation: string, method: (file: AllFile) => AnkiConnect.AnkiConnectRequest) => {
-            this.addRequestGroup(requests, groups, operation, items.map(item => method(item.ownFile)), items)
+            this.addRequestGroup(requests, groups, operation, ready.map(item => method(item.ownFile)), ready)
+        }
+        if (mediaActions.length) {
+            groups.set('storeMediaFile', { position: requests.length, owners: this.pending_media_actions })
+            requests.push(AnkiConnect.multi(mediaActions))
         }
         group('createDeck', file => file.getCreateDecks())
         group('addNote', file => file.getAddNotes())
         group('notesInfo', file => file.getNoteInfo())
         group('updateNoteFields', file => file.getUpdateFields())
         group('deleteNotes', file => file.getDeleteNotes())
-
-        const mediaActions: AnkiConnect.AnkiConnectRequest[] = []
-        for (const workItem of items) {
-            for (const mediaLink of workItem.ownFile.formatter.detectedMedia) {
-                const dataFile = this.app.metadataCache.getFirstLinkpathDest(mediaLink, workItem.ownFile.path)
-                if (!dataFile) {
-                    console.warn("Couldn't locate media file ", mediaLink)
-                    continue
-                }
-                const key = mediaCacheKey(dataFile.path, dataFile.stat)
-                if (this.added_media_set.has(key)) continue
-                const destination = mediaDestinationName(dataFile.path)
-                const record = { key, source_path: dataFile.path, fingerprint: key, destination }
-                this.pending_media_actions.push({ workItem, record })
-                mediaActions.push(AnkiConnect.storeMediaFileByPath(destination, (this.app.vault.adapter as FileSystemAdapter).getFullPath(dataFile.path)))
-            }
-        }
-        if (mediaActions.length) {
-            groups.set('storeMediaFile', { position: requests.length, owners: this.pending_media_actions })
-            requests.push(AnkiConnect.multi(mediaActions))
-        }
-        const responses = requests.length ? await AnkiConnect.invoke('multi', { actions: requests }) as any[] : []
+        const responses = requests.length
+            ? AnkiConnect.validateMultiResults(requests, await AnkiConnect.invoke('multi', { actions: requests }))
+            : []
         const result: Record<string, any> = {}
         for (const [operation, item] of groups) result[operation] = { response: responses[item.position], owners: item.owners }
         this.requests_1_result = result
-        if (result.createDeck) this.markFailedFiles(AnkiConnect.parse(result.createDeck.response), 'createDeck', result.createDeck.owners)
         await this.parse_requests_1()
+    }
+
+    private markFileFailure(file: AllFile, operation: string, error: unknown) {
+        file.sync_failed = true
+        file.failed_operations.add(operation)
+        console.error(`AnkiConnect ${operation} failed for ${file.path}: ${error}`)
     }
 
     markFailedFiles(results: any, operation: string, owners: any[] = this.work_items) {
@@ -284,12 +268,7 @@ export class FileManager {
             }
             visit(result)
             const owner = owners[index]?.ownFile || owners[index]
-            if (errors.length && owner) {
-                owner.sync_failed = true
-                owner.failed_operations ||= new Set()
-                owner.failed_operations.add(operation)
-                console.error(`AnkiConnect ${operation} failed for ${owner.path}: ${errors.join('; ')}`)
-            }
+            if (errors.length && owner) this.markFileFailure(owner, operation, errors.join('; '))
         })
     }
 
@@ -325,34 +304,46 @@ export class FileManager {
 
     async parse_requests_1() {
         const groups = this.requests_1_result || {}
-        const groupResult = (operation: string): any[] => groups[operation] ? AnkiConnect.parse(groups[operation].response) : []
+        const groupResult = (operation: string, getOwners = (owner: WorkItem): WorkItem[] => [owner]): any[] => {
+            const group = groups[operation]
+            if (!group) return []
+            try { return AnkiConnect.parse(group.response) }
+            catch (error) {
+                for (const owner of group.owners.flatMap(getOwners)) this.markFileFailure(owner.ownFile, operation, error)
+                return []
+            }
+        }
         if (groups.addNote) await this.recoverDuplicateAddNotes(groups.addNote)
-        for (const operation of ['addNote', 'notesInfo', 'updateNoteFields', 'deleteNotes']) {
-            const current = groups[operation]
-            if (current) this.markFailedFiles(AnkiConnect.parse(current.response), operation, current.owners)
-        }
-        const mediaGroup = groups.storeMediaFile
-        if (mediaGroup) {
-            const mediaResults = groupResult('storeMediaFile')
-            mediaResults.forEach((response, index) => {
-                if (actionHasFailure(response)) {
-                    const owner = this.pending_media_actions[index]?.workItem.ownFile
-                    if (owner) { owner.sync_failed = true; owner.failed_operations ||= new Set(); owner.failed_operations.add('storeMediaFile') }
-                } else {
-                    const record = this.pending_media_actions[index]?.record
-                    if (record) { this.added_media_records.set(record.key, record); this.added_media_set.add(record.key) }
-                }
-            })
-        }
         const noteIdsByFile = groupResult('addNote')
         const noteInfoByFile = groupResult('notesInfo')
+        if (groups.addNote) this.markFailedFiles(noteIdsByFile, 'addNote', groups.addNote.owners)
+        if (groups.notesInfo) this.markFailedFiles(noteInfoByFile, 'notesInfo', groups.notesInfo.owners)
+        for (const operation of ['createDeck', 'updateNoteFields', 'deleteNotes']) {
+            if (groups[operation]) this.markFailedFiles(groupResult(operation), operation, groups[operation].owners)
+        }
+        const mediaResults = groupResult('storeMediaFile', (upload: unknown) => (upload as PendingMediaAction).owners)
+        mediaResults.forEach((response, index) => {
+            const { record, owners } = this.pending_media_actions[index]
+            if (actionHasFailure(response) || typeof response.result !== 'string'
+                || response.result.normalize('NFC') !== record.destination.normalize('NFC')) {
+                for (const owner of owners) {
+                    this.markFileFailure(owner.ownFile, 'storeMediaFile', response.error || 'Upload did not confirm the requested filename')
+                }
+            } else {
+                this.added_media_records.set(record.key, record)
+                this.added_media_set.add(record.key)
+            }
+        })
         for (let index = 0; index < noteIdsByFile.length; index++) {
             const file: AllFile | undefined = groups.addNote?.owners[index]?.ownFile
             if (!file) continue
             let noteResponses: any[]
-            try { noteResponses = AnkiConnect.parse(noteIdsByFile[index]) } catch (error) { file.sync_failed = true; continue }
+            try { noteResponses = AnkiConnect.parse(noteIdsByFile[index]) } catch { continue }
             file.note_ids = noteResponses.map(response => {
-                try { return AnkiConnect.parse(response) as number } catch { return null }
+                if (response.error !== null) return null
+                if (Number.isSafeInteger(response.result) && response.result > 0) return response.result
+                this.markFileFailure(file, 'addNote', 'AnkiConnect did not confirm a valid note ID')
+                return null
             })
         }
         for (let index = 0; index < noteInfoByFile.length; index++) {
@@ -376,17 +367,21 @@ export class FileManager {
             for (const tag of file.managed_tags) this.managed_tags_set.add(tag)
             const candidate = file.sync_failed ? file.getIDsOnlyFile() : (() => { file.writeIDs(); file.removeEmpties(); return file.file })()
             if (candidate === file.original_file) continue
-            if (typeof this.app.vault.process === 'function') {
+            try {
                 let conflict = false
-                await this.app.vault.process(workItem.sourceFile, current => {
-                    if (current.replace(/\r\n?/g, '\n') !== file.original_file) { conflict = true; return current }
-                    return candidate
-                })
-                if (conflict) { file.sync_failed = true; console.warn(`Skipped stale Markdown write for ${file.path}; it will be retried.`) }
-            } else {
-                const current = await this.app.vault.read(workItem.sourceFile)
-                if (current.replace(/\r\n?/g, '\n') === file.original_file) await this.app.vault.modify(workItem.sourceFile, candidate)
-                else { file.sync_failed = true; console.warn(`Skipped stale Markdown write for ${file.path}; it will be retried.`) }
+                const replacement = (current: string) => {
+                    conflict = current.replace(/\r\n?/g, '\n') !== file.original_file
+                    return conflict ? current : candidate
+                }
+                if (typeof this.app.vault.process === 'function') {
+                    await this.app.vault.process(workItem.sourceFile, replacement)
+                } else {
+                    const next = replacement(await this.app.vault.read(workItem.sourceFile))
+                    if (!conflict) await this.app.vault.modify(workItem.sourceFile, next)
+                }
+                if (conflict) this.markFileFailure(file, 'writeMarkdown', 'File changed during the scan; leaving it retryable.')
+            } catch (error) {
+                this.markFileFailure(file, 'writeMarkdown', error)
             }
         }
         await this.requests_2()
@@ -425,22 +420,22 @@ export class FileManager {
             owners.push(nonEmptyOwners)
             requests.push(AnkiConnect.multi(nonEmpty))
         }
-        addRequest('changeDeck', this.ownFiles.map(file => file.getChangeDecks()))
+        const ready = this.ownFiles.filter(file => !file.sync_failed)
+        addRequest('changeDeck', ready.map(file => file.getChangeDecks()), ready)
         const removeActions: AnkiConnect.AnkiConnectRequest[] = []
         const removeOwners: AllFile[] = []
-        for (const file of this.ownFiles) {
+        for (const file of ready) {
             const action = file.getClearTags()
             if (action.params.notes.length) { removeActions.push(action); removeOwners.push(file) }
         }
         addRequest('removeTags', removeActions, removeOwners)
-        addRequest('addTags', this.ownFiles.map(file => file.getAddTags()))
+        addRequest('addTags', ready.map(file => file.getAddTags()), ready)
         if (!requests.length) return
-        const responses = await AnkiConnect.invoke('multi', { actions: requests }) as any[]
+        const responses = AnkiConnect.validateMultiResults(requests, await AnkiConnect.invoke('multi', { actions: requests }))
         for (let index = 0; index < operations.length; index++) {
             try { this.markFailedFiles(AnkiConnect.parse(responses[index]), operations[index], owners[index]) }
             catch (error) {
-                for (const file of owners[index]) { file.sync_failed = true; file.failed_operations ||= new Set(); file.failed_operations.add(operations[index]) }
-                console.error(`AnkiConnect ${operations[index]} failed before per-file results were returned.`, error)
+                for (const file of owners[index]) this.markFileFailure(file, operations[index], error)
             }
         }
     }

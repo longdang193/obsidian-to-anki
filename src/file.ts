@@ -31,15 +31,15 @@ function string_insert(text: string, position_inserts: Array<[number, string]>):
 
     position_inserts will look like:
     [(0, "hi"), (3, "hello"), (5, "beep")]*/
-	let offset = 0
-	let sorted_inserts: Array<[number, string]> = position_inserts.sort((a, b):number => a[0] - b[0])
-	for (let insertion of sorted_inserts) {
-		let position = insertion[0]
-		let insert_str = insertion[1]
-		text = text.slice(0, position + offset) + insert_str + text.slice(position + offset)
-		offset += insert_str.length
+	if (!position_inserts.length) return text
+	let start = 0
+	const parts: string[] = []
+	for (const [position, insertion] of position_inserts.sort((a, b) => a[0] - b[0])) {
+		parts.push(text.slice(start, position), insertion)
+		start = position
 	}
-	return text
+	parts.push(text.slice(start))
+	return parts.join("")
 }
 
 function spans(pattern: RegExp, text: string): Array<[number, number]> {
@@ -109,9 +109,9 @@ abstract class AbstractFile {
         this.path = path
         this.url = url
         this.original_file = this.file
-        this.file_cache = file_cache
+        this.file_cache = file_cache ?? {}
         this.stat = stat
-        this.formatter = new FormatConverter(file_cache, this.data.vault_name, mediaNameForPath)
+        this.formatter = new FormatConverter(this.file_cache, this.data.vault_name, mediaNameForPath)
         this.card_ids = []
         this.existing_fields = {}
         this.sync_failed = false
@@ -188,7 +188,9 @@ abstract class AbstractFile {
     }
 
     getIDsOnlyFile(): string {
-        return this.getFileWithIDs(this.original_file)
+        // The insertion offsets were calculated after removing stale IDs.
+        // Leave the original alone if no new IDs were acknowledged.
+        return this.note_ids.some(id => id !== null) ? this.getFileWithIDs() : this.original_file
     }
 
     getFileWithIDs(sourceFile: string = this.file): string {
@@ -248,11 +250,10 @@ abstract class AbstractFile {
     }
 
     getCreateDecks(): AnkiConnect.AnkiConnectRequest {        
-        let actions: AnkiConnect.AnkiConnectRequest[] = []
-        for (let note of this.all_notes_to_add) {
-            actions.push(AnkiConnect.createDeck(note.deckName))
-        }
-        return AnkiConnect.multi(actions)
+        // One destination deck per file, including edits that move existing cards.
+        return AnkiConnect.multi(this.all_notes_to_add.length || this.notes_to_edit.length
+            ? [AnkiConnect.createDeck(this.target_deck)]
+            : [])
     }
 
     getAddNotes(): AnkiConnect.AnkiConnectRequest {
@@ -491,39 +492,7 @@ export class AllFile extends AbstractFile {
         this.scanDeletions()
     }
 
-    fix_newline_ids() {
-        this.file = this.file.replace(double_regexp, "$1")
-    }
-
     writeIDs() {
-        let normal_inserts: [number, string][] = []
-        this.id_indexes.forEach(
-            (id_position: number, index: number) => {
-                const identifier: number | null = this.note_ids[index]
-                if (identifier) {
-                    normal_inserts.push([id_position, id_to_str(identifier, false, this.data.comment)])
-                }
-            }
-        )
-        let inline_inserts: [number, string][] = []
-        this.inline_id_indexes.forEach(
-            (id_position: number, index: number) => {
-                const identifier: number | null = this.note_ids[index + this.notes_to_add.length] //Since regular then inline
-                if (identifier) {
-                    inline_inserts.push([id_position, id_to_str(identifier, true, this.data.comment)])
-                }
-            }
-        )
-        let regex_inserts: [number, string][] = []
-        this.regex_id_indexes.forEach(
-            (id_position: number, index: number) => {
-                const identifier: number | null = this.note_ids[index + this.notes_to_add.length + this.inline_notes_to_add.length] // Since regular then inline then regex
-                if (identifier) {
-                    regex_inserts.push([id_position, "\n" + id_to_str(identifier, false, this.data.comment)])
-                }
-            }
-        )
-        this.file = string_insert(this.file, normal_inserts.concat(inline_inserts).concat(regex_inserts))
-        this.fix_newline_ids()
+        this.file = this.getFileWithIDs()
     }
 }

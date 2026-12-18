@@ -102,10 +102,12 @@ export class FormatConverter {
 		}
 		for (let embed of this.file_cache.embeds) {
 			if (note_text.includes(embed.original)) {
-				this.detectedMedia.add(embed.link)
-				if (AUDIO_EXTS.includes(extname(embed.link))) {
+				const extension = extname(embed.link).toLowerCase()
+				if (AUDIO_EXTS.includes(extension)) {
+					this.detectedMedia.add(embed.link)
 					note_text = note_text.replace(new RegExp(c.escapeRegex(embed.original), "g"), "[sound:" + this.mediaNameForPath(embed.link) + "]")
-				} else if (IMAGE_EXTS.includes(extname(embed.link))) {
+				} else if (IMAGE_EXTS.includes(extension)) {
+					this.detectedMedia.add(embed.link)
 					note_text = note_text.replace(
 						new RegExp(c.escapeRegex(embed.original), "g"),
 						'<img src="' + this.mediaNameForPath(embed.link) + '" alt="' + embed.displayText + '">'
