@@ -2,6 +2,7 @@
 
 import { glob } from "glob";
 import { browser } from '@wdio/globals';
+import { scanVaultAndWait } from '../helpers/scan';
 
 const fse = require('fs-extra');
 const path = require('path');
@@ -82,20 +83,7 @@ describe(test_name_fmt, () => {
         await expect(SyncButton).toExist()
 
         await browser.saveScreenshot(`logs/${test_name}/Obsidian PreTest.png`)
-        await $(SyncButton).click()
-
-        let logs: Array<Object> = [];
-        do
-        {
-            logs = logs.concat( await browser.getLogs('browser'));
-            console.log(logs);
-
-            if (logs.find( e => (e['level'] as string).includes('SEVERE') ))
-                break;
-
-            await delay(100);
-        }
-        while (!logs.find( e => (e['message'] as string).includes('All done!') ));
+        const logs = await scanVaultAndWait();
 
         let warningsLogs = logs.filter( e => { return e['level'] == 'WARNING' });
         let errorLogs = logs.filter( e => { return e['level'] == 'ERROR' || e['level'] == 'SEVERE' });
